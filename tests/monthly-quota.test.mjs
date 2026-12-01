@@ -1,3 +1,4 @@
+import { SCHEMA_VERSION } from '../src/data/migrations.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -107,7 +108,7 @@ test('v6/v7/v8 lifetime-ten databases migrate once, preserve every old row and g
     for(let n=0;n<15;n++){const draft=await f.store.openDraft();await f.store.createOrder(draft.requestId,input());}
     assert.equal((await f.store.getQuota()).used,15);assert.equal((await f.store.getHome()).createdCount,25);
     const draft=await f.store.openDraft();await assert.rejects(f.store.createOrder(draft.requestId,input()),e=>e.code==='quota');
-    assert.equal(await checkSchema(f.adapter,reference),11);
+    assert.equal(await checkSchema(f.adapter,reference),SCHEMA_VERSION);
   }finally{f.db.close();}}
 });
 

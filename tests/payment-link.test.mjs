@@ -10,6 +10,7 @@ import { PAYMENT_KINDS, QR_PAYMENT_KINDS, isPaymentKind, isQrPaymentKind, emptyP
 import { blankInput, parseCents, money } from '../src/domain/model.ts';
 import { OrderStore } from '../src/data/store.ts';
 import { SCHEMA_VERSION } from '../src/data/migrations.ts';
+import { createSchema } from '../src/backup/data.ts';
 import { catalog } from '../src/i18n/catalog.ts';
 
 const date = '2026-12-01T00:00:00.000Z';
@@ -214,19 +215,22 @@ test('legacy five kinds, V1 serialization order, four QR kinds and HKD money rem
   assert.equal(isPaymentKind('payment_link'), false); assert.equal(isQrPaymentKind('payment_link'), false);
   assert.equal(parseCents('100.01'), 10001); assert.equal(money(10001), 'HK$100.01');
 });
-test('A1 is not enabled in v11 Store or SQLite and attempted V2 creation rolls back the entire order', async () => {
+test('legacy UI APIs remain isolated and historical v11 SQLite rejects the new type', async () => {
   const db = new DatabaseSync(':memory:');
   const port = { exec: async sql => db.exec(sql), run: async (sql, params = []) => db.prepare(sql).run(...params),
     first: async (sql, params = []) => db.prepare(sql).get(...params) ?? null, all: async (sql, params = []) => db.prepare(sql).all(...params) };
   let seq = 0;
   const store = new OrderStore(port, () => `synthetic-${++seq}`, () => date);
   try {
-    await store.initialize();
-    assert.equal(SCHEMA_VERSION, 11); assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11);
+    await createSchema(port, 11);
+    db.exec('PRAGMA foreign_keys=ON');
+    db.prepare('INSERT INTO shops VALUES(?,?,?,?)').run('synthetic-shop', 'Synthetic', '', date);
+    db.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('synthetic-profile','synthetic-shop');
+    assert.equal(SCHEMA_VERSION, 12); assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11);
     const draft = await store.openDraft(), input = { ...blankInput('item'), buyer: 'Synthetic Buyer', items: [{ id: 'item', name: 'Synthetic Product', price: '12', quantity: '1' }] };
     await assert.rejects(store.inspectPayment(snapshot()), { code: 'payment' });
     await assert.rejects(store.savePaymentMethod('payment_link', emptyPayment()), { code: 'payment' });
-    await assert.rejects(store.createOrder(draft.requestId, { ...input, payment: snapshot() }), { code: 'payment' });
+    await assert.rejects(store.createOrder(draft.requestId, { ...input, payment: snapshot() }), { code: 'payment_link_data' });
     assert.equal(db.prepare('SELECT count(*) n FROM orders').get().n, 0);
     assert.equal(db.prepare('SELECT count(*) n FROM quota_events').get().n, 0);
     assert.equal((await store.openDraft()).requestId, draft.requestId);

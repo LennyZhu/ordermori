@@ -254,7 +254,7 @@ for (const version of [10, 11]) {
           const incomingPort = port(incoming);
           assert.equal(await checkSchema(incomingPort, reference), version);
           await migrateInspected(incomingPort);
-          assert.equal(incoming.prepare('PRAGMA user_version').get().user_version, 11);
+          assert.equal(incoming.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
           assert.equal(incoming.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
           assert.deepEqual(incoming.prepare('PRAGMA foreign_key_check').all(), []);
           await assert.rejects(async () => {
@@ -298,7 +298,7 @@ test('a pre-existing inconsistent active v10 history survives upgrade and still 
     assert.ok(before.order.financial_locked_at);
     assert.equal(active.db.prepare('PRAGMA user_version').get().user_version, 10);
     await active.store.initialize();
-    assert.equal(active.db.prepare('PRAGMA user_version').get().user_version, 11);
+    assert.equal(active.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
     assert.deepEqual(await active.store.getOrder(id), before);
     await assert.rejects(readBackupData(active.adapter), financialLockError);
     const replacement = await readBackupData(source.adapter);
@@ -343,9 +343,9 @@ test('active v10 rows with missing financial locks stay readable after upgrade b
     const tables = ['orders', 'order_items', 'status_history', 'order_payment_snapshots', 'notice_preferences', 'notice_files', 'payment_assets', 'backup_state'];
     const original = tables.map(snapshot);
     await active.store.initialize();
-    assert.equal(active.db.prepare('PRAGMA user_version').get().user_version, 11);
+    assert.equal(active.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
     assert.deepEqual(tables.map(snapshot), original);
-    assert.equal(await checkSchema(active.adapter, reference), 11);
+    assert.equal(await checkSchema(active.adapter, reference), SCHEMA_VERSION);
     await assert.rejects(readBackupData(active.adapter), financialLockError);
     active.db.exec('PRAGMA query_only=OFF');
 

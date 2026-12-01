@@ -1,5 +1,10 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  { id: 'paymentLinkData', zh: '付款連結資料或確認會話無效，請重新核對。', en: 'Payment link details or confirmation session are invalid. Review them again.' },
+  { id: 'paymentLinkUnavailable', zh: '此版本尚未開放付款連結的畫面或付款通知。', en: 'Payment link screens and payment notices are not available in this version yet.' },
+  { id: 'backupPaymentLink', zh: '備份付款連結、確認綁定或來源不一致，未還原。', en: 'The backup has inconsistent payment links, confirmation bindings or sources. Nothing was restored.' },
+  { id: 'backupPaymentLinkAsync', zh: '付款連結備份必須完成非同步一致性檢查。', en: 'Payment link backups require the asynchronous consistency check to finish.' },
+  { id: 'backupCurrency', zh: '備份訂單幣種不支援。', en: 'The backup contains an unsupported order currency.' },
   { id: 'paymentLinkStructure', zh: '付款連結資料結構不支援或不一致。', en: 'Payment link data has an unsupported or inconsistent structure.' },
   { id: 'paymentLinkDigest', zh: '付款連結一致性檢查未能完成。', en: 'The payment link consistency check could not be completed.' },
   { id: 'paymentUrlTooLong', zh: '付款連結最多 8,192 個 UTF-8 位元組；未截斷內容。', en: 'Payment links are limited to 8,192 UTF-8 bytes. The text was not truncated.' },

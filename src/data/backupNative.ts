@@ -9,7 +9,8 @@ import { databasePort, snapshotDatabase } from './native';
 import { businessMediaRoot } from './mediaRoot';
 import { CHUNK, copyEntry, failBackup, inspectArchive, LIMITS, textSource, writeArchive } from '../backup/archive';
 import type { ByteSource } from '../backup/archive';
-import { checkSchema, mediaReferences, migrateInspected, readBackupData, replaceData, validateData } from '../backup/data';
+import { checkSchema, mediaReferences, migrateInspected, readBackupData, replaceData, validateDataAsync } from '../backup/data';
+import { paymentLinkRuntime } from './paymentLinkCrypto';
 import type { BackupData, BackupSummary, MediaRef } from '../backup/data';
 import { parseManifest, verifySummary } from '../backup/manifest';
 import type { Manifest, ManifestFile } from '../backup/manifest';
@@ -61,7 +62,7 @@ async function loadData(dir: Directory, manifest?: Manifest): Promise<BackupData
     const db = databasePort(database), version = await checkSchema(db, reference, report => schemaLog('archive-inspect',report));
     if (manifest && manifest.schemaVersion !== version) failBackup('Manifest 與資料庫版本不符。');
     await migrateInspected(db);
-    const data = await readBackupData(db), summary = validateData(data), refs = mediaReferences(data);
+    const data = await readBackupData(db, paymentLinkRuntime.sha256), summary = await validateDataAsync(data, paymentLinkRuntime.sha256), refs = mediaReferences(data);
     if (manifest) {
       verifySummary(manifest, summary);
       if (manifest.files.length !== refs.length + 1 || refs.some(r => !manifest.files.some(f => f.path === `media/${r.path}` && f.size === r.size && f.sha256 === r.sha256))) failBackup('資料庫圖片引用與備份清單不符。');
@@ -85,7 +86,7 @@ async function unpack(file: File, dir: Directory): Promise<Candidate> {
     if (target.size !== expected.size || await target.digest('SHA-256') !== expected.sha256) failBackup('備份 SHA-256 校驗失敗。');
   }
   const data = await loadData(dir, manifest);
-  return { dir, manifest, preview: { token: randomUUID(), createdAt: manifest.createdAt, summary: validateData(data), bytes: file.size } };
+  return { dir, manifest, preview: { token: randomUUID(), createdAt: manifest.createdAt, summary: await validateDataAsync(data, paymentLinkRuntime.sha256), bytes: file.size } };
 }
 export async function createBackup(store: OrderStore): Promise<BackupPreview> {
   if (Platform.OS !== 'ios') unsupported();
@@ -99,7 +100,7 @@ export async function createBackup(store: OrderStore): Promise<BackupPreview> {
         await snapshotDatabase(destination);
         await destination.execAsync("PRAGMA journal_mode=DELETE; UPDATE backup_state SET media_generation='',last_created_at=NULL WHERE id=1;");
         await checkSchema(databasePort(destination), reference, report => schemaLog('export-snapshot',report));
-        data = await readBackupData(databasePort(destination));
+        data = await readBackupData(databasePort(destination), paymentLinkRuntime.sha256);
       } finally { await destination.closeAsync(); }
       const refs = mediaReferences(data!); diskSpace(refs.reduce((n,r) => n+r.size,0)*2);
       // Immutable media is held by the store maintenance lease until copied.
@@ -108,7 +109,7 @@ export async function createBackup(store: OrderStore): Promise<BackupPreview> {
       await checkMedia(new Directory(dir,'media'), refs);
       const paths = ['data.sqlite', ...refs.map(r => `media/${r.path}`)], files: ManifestFile[] = [];
       for (const path of paths) { const file = new File(dir,path); files.push({ path, size: file.size, sha256: await file.digest('SHA-256') }); }
-      const createdAt = new Date().toISOString(), summary = validateData(data!);
+      const createdAt = new Date().toISOString(), summary = await validateDataAsync(data!, paymentLinkRuntime.sha256);
       const manifest: Manifest = { format: 'OrderMori', version: 1, createdAt, schemaVersion: summary.schemaVersion, summary, files };
       const archive = new File(dir, backupFileName(createdAt)); await createEmpty(archive);
       const handle = archive.open(FileMode.WriteOnly);
@@ -167,7 +168,7 @@ export async function restoreBackup(store: OrderStore, preview: BackupPreview) {
       await target.create({intermediates:true});
       for (const ref of refs) await copyBytes(sourceOf(new File(candidate.dir,'media',ref.path)),new File(target,ref.path));
       await checkMedia(target,refs);
-      await replaceData(db,data,generation,randomUUID(),new Date().toISOString());
+      await replaceData(db,data,generation,randomUUID(),new Date().toISOString(),undefined,paymentLinkRuntime.sha256);
       store.retire();
     });
   } catch (error) { throw readable(error); }

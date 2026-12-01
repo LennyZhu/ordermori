@@ -151,7 +151,7 @@ async function seedLegacyPayments(f) {
   return sources;
 }
 
-test('v10 live and inspection-copy paths preserve every row and converge with fresh v11', async () => {
+test('v10 live and inspection-copy paths preserve every row and converge with the current schema', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'ordermori-v11-'));
   const f = await fixture(10, false, join(folder, 'legacy.sqlite'));
   const fresh = new DatabaseSync(':memory:');
@@ -171,7 +171,7 @@ test('v10 live and inspection-copy paths preserve every row and converge with fr
     const freshPort = port(fresh);
     await new OrderStore(freshPort, randomUUID, () => DATE).initialize();
     for (const [db, adapter] of [[f.db, f.adapter], [copy, port(copy)], [fresh, freshPort]]) {
-      assert.equal(await checkSchema(adapter, reference), 11);
+      assert.equal(await checkSchema(adapter, reference), SCHEMA_VERSION);
       assert.deepEqual(metadata(db), metadata(fresh));
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     }
@@ -190,7 +190,7 @@ test('v10 live and inspection-copy paths preserve every row and converge with fr
     assert.throws(() => f.db.prepare('UPDATE order_payment_snapshots SET payload=payload WHERE order_id=?').run(sources[0].id), /snapshot is locked/);
     assert.throws(() => f.db.prepare('DELETE FROM order_payment_snapshots WHERE order_id=?').run(sources[0].id), /snapshot is locked/);
     assert.throws(() => f.db.prepare('UPDATE payment_assets SET sha256=sha256').run(), /metadata is immutable/);
-    assert.deepEqual(metadata(f.db).filter(row => row.type === 'trigger'), priorSchema.filter(row => row.type === 'trigger'));
+    assert.deepEqual(metadata(f.db).filter(row => row.type === 'trigger' && !row.name.startsWith('payment_link_default_')), priorSchema.filter(row => row.type === 'trigger'));
     assert.throws(() => f.db.prepare('UPDATE shop_payment_defaults SET method_id=?').run('absent'), /FOREIGN KEY/);
   } finally {
     copy?.close();
@@ -224,7 +224,7 @@ test('v11 failure after table rebuild and data copy rolls back data, schema and 
     assert.deepEqual(rawData(f.db), before);
     assert.deepEqual(f.db.prepare('SELECT name FROM sqlite_temp_schema').all(), []);
     await f.store.initialize();
-    assert.equal(await checkSchema(f.adapter, reference), 11);
+    assert.equal(await checkSchema(f.adapter, reference), SCHEMA_VERSION);
   } finally { f.db.close(); }
 });
 
@@ -250,7 +250,7 @@ test('v11 backup row restore preserves new QR methods and rejects invalid logica
     }
     await f.store.openDraft();
     const data = await readBackupData(f.adapter);
-    assert.equal(await checkSchema(f.adapter, reference), 11);
+    assert.equal(await checkSchema(f.adapter, reference), SCHEMA_VERSION);
     const mutateDraft = (copy, mutate) => {
       const payload = JSON.parse(copy.drafts[0].payload);
       mutate(payload.input.payment);

@@ -15,6 +15,11 @@ import type { NoticeContext, NoticeFileRecord, NoticePreferences } from '../doma
 import { noticeFailure, NoticeStageError } from '../domain/noticeDiagnostics.ts';
 import type { NoticeStage } from '../domain/noticeDiagnostics.ts';
 import { noticeSchemaDiagnostic } from './noticeCompatibility.ts';
+import { buildPaymentLinkConfirmation, validatePaymentLinkMethod, validatePaymentLinkSnapshot } from '../domain/paymentLink.ts';
+import type { PaymentLinkMethod, PaymentLinkSnapshotV2, PaymentLinkBindingInput, StagedPaymentSnapshot } from '../domain/paymentLink.ts';
+import { validatePaymentUrl } from '../domain/paymentLinkUrl.ts';
+import { copyOrderWriteInput, isLinkDraftInput, linkError, linkNotAvailable, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
+import type { DataDraft, LinkCommitOptions, LinkDraftInput, LinkReviewTarget, OrderWriteInput, PaymentLinkRuntime, StoredOrderDetail } from './paymentLinkData.ts';
 
 type Binding = string | number | null;
 export interface DatabasePort {
@@ -27,11 +32,15 @@ interface State { active_shop_id: string; created_count: number; order_number_se
 interface DraftRow { shop_id: string; request_id: string; edit_seq: number; payload: string; is_active: number }
 interface PaymentRow { id: string; shop_id: string; kind: PaymentKind; payload: string; revision: number; updated_at: string }
 interface AssetRow { id: string; shop_id: string; kind: QrPaymentKind; relative_path: string; mime: PaymentAsset['mime']; byte_count: number; sha256: string; width: number; height: number }
+interface LinkMethodRow { id: string; shop_id: string; kind: 'payment_link'; payload: string; revision: number; updated_at: string }
+interface LinkReview { target: LinkReviewTarget; key: string; editSeq: number | null; sourceHash: string; expires: number; token: string | null }
 
 export class OrderStore {
   private paused = false;
   private retired = false;
-  retire() { this.retired = true; }
+  retire() { this.retired = true; this.linkReviews.clear(); }
+  private linkReviews = new Map<string, LinkReview>();
+  private linkRuntime: PaymentLinkRuntime;
   private tail: Promise<unknown> = Promise.resolve();
   private listeners = new Set<() => void>();
   private db: DatabasePort;
@@ -39,9 +48,10 @@ export class OrderStore {
   private now: () => string;
   private entitlements: EntitlementAccess;
   private verifyAsset: (asset: PaymentAsset) => Promise<QrState>;
-  constructor(db: DatabasePort, newId: () => string, now: () => string = () => new Date().toISOString(), verifyAsset: (asset: PaymentAsset) => Promise<QrState> = async () => 'missing', entitlements: EntitlementAccess = freeEntitlements) {
+  constructor(db: DatabasePort, newId: () => string, now: () => string = () => new Date().toISOString(), verifyAsset: (asset: PaymentAsset) => Promise<QrState> = async () => 'missing', entitlements: EntitlementAccess = freeEntitlements, linkRuntime: PaymentLinkRuntime = unavailablePaymentLinkRuntime) {
     this.db = db; this.newId = newId; this.now = now;
     this.verifyAsset = verifyAsset; this.entitlements = entitlements;
+    this.linkRuntime = linkRuntime;
   }
   subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   private emit() { this.listeners.forEach((listener) => listener()); }
@@ -58,7 +68,8 @@ export class OrderStore {
   async maintenance<T>(work: (db: DatabasePort) => Promise<T>): Promise<T> {
     if (this.paused || this.retired) throw new DomainError('maintenance', '資料操作正在進行，請稍候。');
     this.paused = true;
-    try { await this.tail; return await work(this.db); }
+    this.linkReviews.clear();
+    try { await this.tail; this.linkReviews.clear(); return await work(this.db); }
     finally { this.paused = false; this.emit(); }
   }
   private async atomic<T>(work: () => Promise<T>): Promise<T> {
@@ -179,7 +190,7 @@ export class OrderStore {
   async getPaymentSettings(): Promise<PaymentSettings> {
     return this.enqueue(async () => {
       const state = await this.state();
-      const rows = await this.db.all<PaymentRow>('SELECT * FROM payment_methods WHERE shop_id=? ORDER BY kind', [state.active_shop_id]);
+      const rows = await this.db.all<PaymentRow>("SELECT * FROM payment_methods WHERE shop_id=? AND kind!='payment_link' ORDER BY kind", [state.active_shop_id]);
       const methods: PaymentMethod[] = [];
       for (const row of rows) {
         const choice = await this.paymentChoice(this.paymentFromRow(row));
@@ -231,12 +242,122 @@ export class OrderStore {
       await this.atomic(async () => {
         const state = await this.state();
         if (methodId === null) { await this.db.run('DELETE FROM shop_payment_defaults WHERE shop_id=?', [state.active_shop_id]); return; }
-        const row = await this.db.first<PaymentRow>('SELECT * FROM payment_methods WHERE id=? AND shop_id=?', [methodId, state.active_shop_id]);
+        const row = await this.db.first<PaymentRow>("SELECT * FROM payment_methods WHERE id=? AND shop_id=? AND kind!='payment_link'", [methodId, state.active_shop_id]);
         if (!row || (await this.paymentChoice(this.paymentFromRow(row))).status !== 'ready') throw new DomainError('payment', '請先完成並核對收款資料，再設為預設。');
         await this.db.run('INSERT INTO shop_payment_defaults(shop_id,method_id) VALUES(?,?) ON CONFLICT(shop_id) DO UPDATE SET method_id=excluded.method_id', [state.active_shop_id, methodId]);
       });
       this.emit();
     });
+  }
+  private async linkMethod(): Promise<PaymentLinkMethod | null> {
+    const state = await this.state();
+    const row = await this.db.first<LinkMethodRow>("SELECT * FROM payment_methods WHERE shop_id=? AND kind='payment_link'", [state.active_shop_id]);
+    if (!row) return null;
+    const method = validatePaymentLinkMethod(JSON.parse(row.payload));
+    if (method.methodId !== row.id || method.shopId !== row.shop_id || method.revision !== row.revision || method.updatedAt !== row.updated_at) throw linkError();
+    return method;
+  }
+  async getPaymentLinkMethod() { return this.enqueue(() => this.linkMethod()); }
+  async savePaymentLinkMethod(input: Pick<PaymentLinkMethod, 'serviceName' | 'accountName' | 'confirmed'>, expectedRevision: number | null) {
+    // Exact caller field set; never silently strip a global URL or extra payload.
+    if (!input || typeof input !== 'object' || typeof input.confirmed !== 'boolean' || Object.keys(input).length !== 3 || !['serviceName','accountName','confirmed'].every(key => Object.hasOwn(input, key))) throw linkError();
+    const captured = { ...input };
+    const result = await this.enqueue(() => this.atomic(async () => {
+      const state = await this.state(), old = await this.linkMethod(), now = this.now();
+      if ((old?.revision ?? null) !== expectedRevision) throw linkError();
+      const changed = old && (old.serviceName !== captured.serviceName || old.accountName !== captured.accountName);
+      const confirmed = captured.confirmed && !changed;
+      const method = validatePaymentLinkMethod({ ...captured, kind: 'payment_link', methodId: old?.methodId ?? this.newId(), shopId: state.active_shop_id,
+        revision: (old?.revision ?? 0) + 1, confirmed, confirmedAt: confirmed ? now : null, updatedAt: now });
+      await this.db.run(`INSERT INTO payment_methods(id,shop_id,kind,payload,qr_asset_id,revision,updated_at) VALUES(?,?,'payment_link',?,NULL,?,?)
+        ON CONFLICT(shop_id,kind) DO UPDATE SET payload=excluded.payload,revision=excluded.revision,updated_at=excluded.updated_at`,
+      [method.methodId, method.shopId, JSON.stringify(method), method.revision, now]);
+      return method;
+    }));
+    this.emit(); return result;
+  }
+  private async linkTarget(target: LinkReviewTarget) {
+    const state = await this.state();
+    if ('orderId' in target) {
+      const order = await this.ownedOrder(target.orderId), protection = await this.orderFinancialState(order);
+      if (order.revision !== target.revision || protection === 'inconsistent' || !editable(order, protection)) throw linkError();
+      return { shopId: state.active_shop_id, requestId: order.creation_request_id, key: `order:${order.id}:${order.revision}`, editSeq: null };
+    }
+    const draft = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND shop_id=? AND request_id=?', [state.active_shop_id, target.requestId]);
+    if (!draft) throw linkError();
+    return { shopId: state.active_shop_id, requestId: draft.request_id, key: `draft:${draft.request_id}`, editSeq: draft.edit_seq };
+  }
+  private async assertLinkMethod(selection: PaymentLinkSnapshotV2, existing: StagedPaymentSnapshot | null) {
+    // An unchanged historical source remains independent of current shop settings.
+    if (existing?.kind === 'payment_link' && selection.methodId === existing.methodId && selection.revision === existing.revision &&
+      selection.serviceName === existing.serviceName && selection.accountName === existing.accountName) return;
+    const method = await this.linkMethod();
+    if (!method || method.methodId !== selection.methodId || method.revision !== selection.revision ||
+      method.serviceName !== selection.serviceName || method.accountName !== selection.accountName) throw linkError();
+  }
+  async preparePaymentLinkReview(target: LinkReviewTarget, input: OrderWriteInput) {
+    const captured = copyOrderWriteInput(input), scopedTarget = { ...target };
+    return this.enqueue(() => this.atomic(async () => {
+      const actual = await this.linkTarget(scopedTarget), values = evaluate({ ...captured, payment: undefined });
+      if (captured.payment?.kind !== 'payment_link' || captured.payment.confirmed) throw linkError();
+      const selection = await validatePaymentLinkSnapshot(captured.payment, { ...actual, totalMinor: values.total, currency: 'HKD', minorUnitDigits: 2 }, this.linkRuntime.sha256);
+      const existing = 'orderId' in scopedTarget ? await this.readOrderPayment(await this.ownedOrder(scopedTarget.orderId)) : null;
+      await this.assertLinkMethod(selection, existing);
+      const binding: PaymentLinkBindingInput = { ...selection, requestId: actual.requestId, totalMinor: values.total, currency: 'HKD', minorUnitDigits: 2 };
+      const proof = await buildPaymentLinkConfirmation(binding, this.linkRuntime.sha256);
+      const reviewId = this.linkRuntime.nonce();
+      if (!reviewId || this.linkReviews.has(reviewId)) throw linkError();
+      if (this.linkReviews.size >= 64) this.linkReviews.delete(this.linkReviews.keys().next().value!);
+      this.linkReviews.set(reviewId, { target: scopedTarget, key: actual.key, editSeq: actual.editSeq, sourceHash: proof.sourceHash, expires: this.linkRuntime.nowMs() + 10 * 60 * 1000, token: null });
+      return { reviewId, serviceName: selection.serviceName, accountName: selection.accountName, paymentUrl: selection.paymentUrl,
+        displayHost: validatePaymentUrl(selection.paymentUrl).displayHost, totalMinor: values.total, currency: 'HKD' as const };
+    }));
+  }
+  // A3 must call this only from an explicit merchant confirmation action.
+  async confirmPaymentLinkReview(reviewId: string) {
+    return this.enqueue(async () => {
+      const review = this.linkReviews.get(reviewId);
+      if (!review || review.token || review.expires < this.linkRuntime.nowMs()) throw linkError();
+      const actual = await this.linkTarget(review.target);
+      if (actual.key !== review.key || actual.editSeq !== review.editSeq) throw linkError();
+      const token = this.linkRuntime.nonce();
+      if (!token || [...this.linkReviews.values()].some(r => r.token === token)) throw linkError();
+      review.token = token;
+      return { confirmationToken: token };
+    });
+  }
+  private consumeLinkToken(token: string | undefined) {
+    if (!token) return;
+    for (const [id, review] of this.linkReviews) if (review.token === token) this.linkReviews.delete(id);
+  }
+  private async readOrderPayment(order: Order): Promise<StagedPaymentSnapshot | null> {
+    const row = await this.db.first<{ kind: string; payload: string }>('SELECT kind,payload FROM order_payment_snapshots WHERE order_id=? AND shop_id=?', [order.id, order.shop_id]);
+    if (!row) return null;
+    if (row.kind !== 'payment_link') return JSON.parse(row.payload) as PaymentSnapshot;
+    return validatePaymentLinkSnapshot(JSON.parse(row.payload), { shopId: order.shop_id, requestId: order.creation_request_id,
+      totalMinor: order.total_cents, currency: 'HKD', minorUnitDigits: 2 }, this.linkRuntime.sha256);
+  }
+  private async saveLinkPayment(order: Order, selection: PaymentLinkSnapshotV2, existing: StagedPaymentSnapshot | null, target: LinkReviewTarget, token?: string) {
+    const actual = await this.linkTarget(target);
+    const context = { shopId: order.shop_id, requestId: order.creation_request_id, totalMinor: order.total_cents, currency: 'HKD', minorUnitDigits: 2 };
+    // Validate the new data as unconfirmed first; only Store authorization can
+    // introduce consent. Exact-field validation still sees every supplied key.
+    if (typeof selection.confirmed !== 'boolean' || (!selection.confirmed && (selection.confirmedAt !== null || selection.confirmation !== null)) || (token && selection.confirmed)) throw linkError();
+    const pending = await validatePaymentLinkSnapshot({ ...selection, confirmed: false, confirmedAt: null, confirmation: null }, context, this.linkRuntime.sha256);
+    await this.assertLinkMethod(pending, existing);
+    let saved = pending;
+    if (token) {
+      const review = [...this.linkReviews.values()].find(r => r.token === token);
+      const proof = await buildPaymentLinkConfirmation({ ...pending, ...context }, this.linkRuntime.sha256);
+      if (!review || review.expires < this.linkRuntime.nowMs() || review.key !== actual.key || review.editSeq !== actual.editSeq || review.sourceHash !== proof.sourceHash) throw linkError();
+      saved = { ...pending, confirmed: true, confirmedAt: this.now(), confirmation: proof };
+    } else if (selection.confirmed) {
+      if (existing?.kind !== 'payment_link' || JSON.stringify(selection) !== JSON.stringify(existing)) throw linkError();
+      // A changed total invalidates the old consent, including payment=undefined.
+      if (existing.confirmation?.totalMinor === context.totalMinor) saved = await validatePaymentLinkSnapshot(existing, context, this.linkRuntime.sha256);
+    } else if (selection.confirmedAt !== null || selection.confirmation !== null) throw linkError();
+    await this.db.run(`INSERT INTO order_payment_snapshots(order_id,shop_id,kind,payload,qr_asset_id) VALUES(?,?,'payment_link',?,NULL)
+      ON CONFLICT(order_id) DO UPDATE SET kind=excluded.kind,payload=excluded.payload,qr_asset_id=NULL`, [order.id, order.shop_id, JSON.stringify(saved)]);
   }
   async inspectPayment(snapshot: PaymentSnapshot): Promise<PaymentChoice> {
     return this.enqueue(async () => {
@@ -261,7 +382,8 @@ export class OrderStore {
   }
   private async noticeContext(id: string): Promise<NoticeContext> {
     const order = await this.ownedOrder(id);
-    const row = await this.db.first<{ payload: string }>('SELECT payload FROM order_payment_snapshots WHERE order_id=? AND shop_id=?', [id, order.shop_id]);
+    const row = await this.db.first<{ kind: string; payload: string }>('SELECT kind,payload FROM order_payment_snapshots WHERE order_id=? AND shop_id=?', [id, order.shop_id]);
+    if (row?.kind === 'payment_link') throw linkNotAvailable();
     const payment = row ? JSON.parse(row.payload) as PaymentSnapshot : null;
     const preferences = await this.db.first<{ template: NoticePreferences['template']; locale: 'zh-HK'; output_locale?: NoticePreferences['locale']; include_note: number; note_snapshot: string; revision: number; hide_branding?: number }>('SELECT * FROM notice_preferences WHERE order_id=? AND shop_id=?', [id, order.shop_id]);
     return { ...(this.entitlements.current().unlimited ? { canRemoveBranding: true } : {}), detail: { order, payment, items: await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position', [id, order.shop_id]), history: [], financialState: await this.orderFinancialState(order) },
@@ -371,18 +493,31 @@ export class OrderStore {
       const row = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND shop_id=?', [state.active_shop_id]);
       if (!row) return null;
       const parsed = JSON.parse(row.payload) as { version: number; input: OrderInput };
+      if (parsed.version === 2) throw linkNotAvailable();
+      if (parsed.input?.payment && !isPaymentKind(parsed.input.payment.kind)) throw linkError();
       if (parsed.version !== 1 || !Array.isArray(parsed.input?.items)) throw new DomainError('draft', '草稿格式不支援，未覆寫原資料。');
       return parsed.input;
     });
   }
   async openDraft(): Promise<Draft> {
+    const draft = await this.openDataDraft();
+    if (isLinkDraftInput(draft.input)) throw linkNotAvailable();
+    return { ...draft, input: draft.input };
+  }
+  async openDataDraft(): Promise<DataDraft> {
     return this.enqueue(async () => this.atomic(async () => {
       const state = await this.state();
       const row = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1');
       if (row) {
         if (row.shop_id !== state.active_shop_id) throw new DomainError('shop', '草稿店舖歸屬不一致。');
+        for (const [id, review] of this.linkReviews) if ('requestId' in review.target && review.target.requestId === row.request_id) this.linkReviews.delete(id);
         const parsed = JSON.parse(row.payload) as { version: number; input: OrderInput };
+        if (parsed.version === 2) {
+          if (Object.keys(parsed).length !== 2) throw linkError();
+          return { requestId: row.request_id, shopId: row.shop_id, editSeq: row.edit_seq, input: validateLinkDraft(parsed.input, row.shop_id) };
+        }
         if (parsed.version !== 1 || !Array.isArray(parsed.input?.items)) throw new DomainError('draft', '草稿格式不支援，未覆寫原資料。');
+        if (parsed.input.payment && !isPaymentKind(parsed.input.payment.kind)) throw linkError();
         return { requestId: row.request_id, shopId: row.shop_id, editSeq: row.edit_seq, input: parsed.input };
       }
       const draft = { requestId: this.newId(), shopId: state.active_shop_id, editSeq: 0, input: blankInput(this.newId()) };
@@ -396,10 +531,23 @@ export class OrderStore {
     }));
   }
   async saveDraft(requestId: string, editSeq: number, input: OrderInput) {
+    if (input.payment && !isPaymentKind(input.payment.kind)) throw linkNotAvailable();
     return this.enqueue(async () => {
       const state = await this.state();
       const result = await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1 AND request_id=? AND shop_id=? AND is_active=1 AND edit_seq<=?',
         [JSON.stringify({ version: 1, input }), editSeq, this.now(), requestId, state.active_shop_id, editSeq]);
+      if (result.changes) this.emit();
+      return result.changes > 0;
+    });
+  }
+  async savePaymentLinkDraft(requestId: string, editSeq: number, input: LinkDraftInput) {
+    const serialized = JSON.stringify(input);
+    return this.enqueue(async () => {
+      const state = await this.state(), captured = validateLinkDraft(JSON.parse(serialized), state.active_shop_id);
+      const method = await this.linkMethod();
+      if (!method || method.methodId !== captured.payment.methodId || method.revision < captured.payment.revision) throw linkError();
+      const result = await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1 AND request_id=? AND shop_id=? AND is_active=1 AND edit_seq<=?',
+        [JSON.stringify({ version: 2, input: captured }), editSeq, this.now(), requestId, state.active_shop_id, editSeq]);
       if (result.changes) this.emit();
       return result.changes > 0;
     });
@@ -413,9 +561,12 @@ export class OrderStore {
     for (const [position, item] of input.items.entries()) await this.db.run(`INSERT INTO order_items(id,order_id,shop_id,position,name_snapshot,quantity,unit_price_cents,line_total_cents) VALUES(?,?,?,?,?,?,?,?)`,
       [this.newId(), orderId, shopId, position, item.name, item.quantity, item.price, item.lineTotal]);
   }
-  async createOrder(requestId: string, input: OrderInput): Promise<string> {
+  async createOrder(requestId: string, input: OrderWriteInput, options: LinkCommitOptions = {}): Promise<string> {
+    input = copyOrderWriteInput(input);
+    const token = options.paymentLinkConfirmationToken;
     return this.enqueue(async () => {
       const grant = await this.entitlements.refresh();
+      let usedLinkToken = false;
       const id = await this.atomic(async () => {
         const state = await this.state();
         const existing = await this.db.first<Order>('SELECT * FROM orders WHERE creation_request_id=? AND shop_id=?', [requestId, state.active_shop_id]);
@@ -423,7 +574,7 @@ export class OrderStore {
         const active = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?', [requestId, state.active_shop_id]);
         if (!active) throw new DomainError('draft', '草稿已轉換或關閉，請返回訂單列表。');
         if (await this.db.first('SELECT request_id FROM quota_events WHERE request_id=?', [requestId])) throw new DomainError('request_created', '這份草稿已曾建立正式訂單；還原不會重發建立次數，請另開新草稿。');
-        const values = evaluate(input);
+        const values = evaluate({ ...input, payment: undefined });
         const now = this.now();
         const quota = await monthlyQuota(this.db, now);
         const permission = freeOrderPermission(quota.used, quota.clockRollback);
@@ -438,7 +589,14 @@ export class OrderStore {
         [orderId, shop.id, `OM-${String(ordinal).padStart(6, '0')}`, requestId, values.buyer, shop.name, shop.description,
           values.shippingMethod, values.subtotal, values.discount, values.shipping, values.total, values.note, now, now]);
         await this.insertItems(orderId, shop.id, values);
-        await this.saveOrderPayment(orderId, shop.id, input.payment);
+        if (input.payment?.kind === 'payment_link') {
+          await this.saveLinkPayment(await this.ownedOrder(orderId), input.payment, null, { requestId }, token);
+          usedLinkToken = !!token;
+        }
+        else {
+          if (token) throw linkError();
+          await this.saveOrderPayment(orderId, shop.id, input.payment);
+        }
         await this.db.run('INSERT INTO creation_ledger(event_id,order_id,allocated_number,created_at) VALUES(?,?,?,?)', [this.newId(), orderId, ordinal, now]);
         await this.db.run('INSERT INTO quota_events(request_id,order_id,period,recorded_at) VALUES(?,?,?,?)', [requestId, orderId, quota.period, now]);
         await this.db.run("INSERT INTO status_history(id,order_id,shop_id,axis,from_value,to_value,reason,recorded_at) VALUES(?,?,?,'order','draft','active','明確儲存建立訂單',?)", [this.newId(), orderId, shop.id, now]);
@@ -447,8 +605,9 @@ export class OrderStore {
         this.entitlements.assertCurrent(grant);
         return orderId;
       });
+      if (usedLinkToken) this.consumeLinkToken(token);
       this.emit(); return id;
-    });
+    }).catch(error => { throw input?.payment?.kind === 'payment_link' && !(error instanceof DomainError) ? linkError() : error; });
   }
   private async ownedOrder(id: string) {
     const state = await this.state();
@@ -461,17 +620,25 @@ export class OrderStore {
     return financialState(order, history);
   }
   async getOrder(id: string): Promise<OrderDetail> {
+    const detail = await this.getStoredOrder(id);
+    if (detail.payment?.kind === 'payment_link') throw linkNotAvailable();
+    return { ...detail, payment: detail.payment };
+  }
+  async getStoredOrder(id: string): Promise<StoredOrderDetail> {
     return this.enqueue(async () => {
       const order = await this.ownedOrder(id);
-      const payment = await this.db.first<{ payload: string }>('SELECT payload FROM order_payment_snapshots WHERE order_id=? AND shop_id=?', [id, order.shop_id]);
+      const payment = await this.readOrderPayment(order);
       const history = await this.db.all<History>('SELECT * FROM status_history WHERE order_id=? AND shop_id=? ORDER BY rowid', [id, order.shop_id]);
       const protection = financialState(order, history.filter(event => event.axis === 'payment'));
       history.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : a.recorded_at > b.recorded_at ? 1 : 0);
-      return { order, payment: payment ? JSON.parse(payment.payload) as PaymentSnapshot : null, items: await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position', [id, order.shop_id]),
+      return { order, payment, items: await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position', [id, order.shop_id]),
         history, financialState: protection };
     });
   }
-  async updateOrder(id: string, revision: number, input: OrderInput) {
+  async updateOrder(id: string, revision: number, input: OrderWriteInput, options: LinkCommitOptions = {}) {
+    input = copyOrderWriteInput(input);
+    const token = options.paymentLinkConfirmationToken;
+    let linkWrite = input?.payment?.kind === 'payment_link';
     return this.enqueue(async () => {
       await this.atomic(async () => {
         const old = await this.ownedOrder(id);
@@ -479,15 +646,20 @@ export class OrderStore {
         const protection = await this.orderFinancialState(old);
         if (protection === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
         if (!editable(old, protection)) throw new DomainError('locked', '此訂單金額及對外資料已鎖定，不能覆寫。');
-        const v = evaluate(input);
+        const v = evaluate({ ...input, payment: undefined });
+        const existing = await this.readOrderPayment(old);
+        linkWrite ||= existing?.kind === 'payment_link';
+        const selected = input.payment === undefined ? existing : input.payment;
+        if (selected?.kind === 'payment_link') await this.saveLinkPayment({ ...old, total_cents: v.total }, selected, existing, { orderId: id, revision }, token);
+        else if (token) throw linkError();
         await this.db.run(`UPDATE orders SET buyer_identifier=?,shipping_method=?,subtotal_cents=?,discount_cents=?,shipping_cents=?,total_cents=?,note=?,updated_at=?,revision=revision+1 WHERE id=?`,
           [v.buyer, v.shippingMethod, v.subtotal, v.discount, v.shipping, v.total, v.note, this.now(), id]);
         await this.db.run('DELETE FROM order_items WHERE order_id=?', [id]);
         await this.insertItems(id, old.shop_id, v);
-        await this.saveOrderPayment(id, old.shop_id, input.payment);
+        if (selected?.kind !== 'payment_link') await this.saveOrderPayment(id, old.shop_id, input.payment?.kind === 'payment_link' ? undefined : input.payment);
       });
-      this.emit();
-    });
+      this.consumeLinkToken(token); this.emit();
+    }).catch(error => { throw linkWrite && !(error instanceof DomainError) ? linkError() : error; });
   }
   async changeStatus(id: string, revision: number, action: Action, reason: string) {
     return this.enqueue(async () => {

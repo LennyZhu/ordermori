@@ -52,7 +52,7 @@ test('v6/v7 fresh and historical schemas upgrade forward, preserve old source ha
     f.db.prepare('INSERT INTO notice_files VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(old.id,id,old.shopId,old.orderRevision,0,old.template,old.relativePath,1080,16,old.bytes,old.sha256,old.dataHash,DATE);
     const before=rawRows(f.db),triggers=f.db.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name").all();
     assert.equal(await checkSchema(f.adapter,reference),version);f.db.exec('PRAGMA query_only=OFF');await f.store.initialize();await f.store.initialize();
-    assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);assert.deepEqual(f.db.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name NOT LIKE 'quota_%' ORDER BY name").all(),triggers);
+    assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);assert.deepEqual(f.db.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name NOT LIKE 'quota_%' AND name NOT LIKE 'payment_link_default_%' ORDER BY name").all(),triggers);
     assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='trigger' AND name LIKE 'quota_%'").get().n,4);
     const after=rawRows(f.db);after.notice_files=after.notice_files.map(({locale,branding,...r})=>{assert.equal(locale,'zh-HK');assert.equal(branding,'Made with OrderMori');return r;});assert.deepEqual(after,before);
     const context=await f.store.getNoticeContext(id);assert.equal(context.preferences.locale,'zh-HK');assert.equal(hash(noticeSourceKey(buildNotice(context))),golden.sha256);
