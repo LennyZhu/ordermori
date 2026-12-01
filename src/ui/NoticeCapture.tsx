@@ -20,8 +20,8 @@ import type { NoticePreviewImage } from '../domain/noticePreviewState';
 export type NoticePreview = NoticePreviewImage;
 export const releaseNoticeCapture = async (uri: string) => { try { const { releaseCapture } = await import('react-native-view-shot'); releaseCapture(captureReleasePath(uri)); } catch { /* Temporary capture only. */ } };
 const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-export function NoticeCapture({ document, width, prepare, onReady, onError }: {
-  document: NoticeDocument; width: number; prepare: () => void; onReady: (result: NoticePreview) => void; onError: (error: Error) => void;
+export function NoticeCapture({ document, width, prepare, authorize, onReady, onError }: {
+  document: NoticeDocument; width: number; prepare: () => void; authorize: () => Promise<void>; onReady: (result: NoticePreview) => void; onError: (error: Error) => void;
 }) {
   useLanguage();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null); const mounted = useRef(true); const started = useRef(false);
@@ -69,6 +69,8 @@ export function NoticeCapture({ document, width, prepare, onReady, onError }: {
         const plan = noticeCapturePlan(doc, PixelRatio.get());
         stage = 'capture';
         const { captureRef } = await import('react-native-view-shot'); const start = performance.now();
+        await authorize();
+        if (!mounted.current || AppState.currentState !== 'active') throw new DomainError('stale_task', '訂單已改變或任務已取消，請重新預覽。');
         candidate = await withNoticeCaptureDeadline(() => captureRef(scroll, { format: 'png', result: 'tmpfile', width: plan.width, height: plan.height, snapshotContentContainer: true, useRenderInContext: false }), releaseNoticeCapture);
         const captureMs = performance.now() - start;
         if (!mounted.current) return;
@@ -86,7 +88,7 @@ export function NoticeCapture({ document, width, prepare, onReady, onError }: {
         if (mounted.current) callbacks.current.onError(noticeFailure(stage, document.template, cause));
       } finally { if (candidate) await releaseNoticeCapture(candidate); }
     });
-  }, [signals, imageReady, decorationReady, imageFailed, document, width, prepare]);
+  }, [signals, imageReady, decorationReady, imageFailed, document, width, prepare, authorize]);
   return <View style={{ flex: 1, minHeight: 80, backgroundColor: color.surface }}>
     <ScrollView ref={scroll} collapsable={false} nestedScrollEnabled removeClippedSubviews={false} automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
       onContentSizeChange={(w, h) => { if (content.current?.width !== w || content.current?.height !== h) { content.current = { width: w, height: h }; observation.current++; setSignals((n) => n + 1); } }}>

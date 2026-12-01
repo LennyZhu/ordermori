@@ -239,12 +239,12 @@ test('[SQLite] paid and corrected orders remain readable and permanently unedita
     assert.deepEqual((await f.store.getOrder(id)).payment, payment);
   } finally { f.db.close(); }
 });
-test('[SQLite] A3A link reads do not enable any old notice operation; legacy notice path remains usable', async () => {
+test('[SQLite] V2 notice reads are enabled with malformed operations blocked; legacy notice path remains usable', async () => {
   const f = await sqlite(); try {
     const id = await saveConfirmed(f), detail = await f.store.getOrder(id);
-    await assert.rejects(f.store.getNoticeContext(id), { code: 'payment_link_unavailable' });
+    assert.equal((await f.store.getPaymentRequest(id)).version, 2);
     await assert.rejects(f.store.saveNoticePreferences(id, detail.order.revision, 0, { template: 'minimal', includeNote: false }));
-    await assert.rejects(f.store.recordNoticeFile({ orderId: id }, ''), { code: 'payment_link_unavailable' });
+    await assert.rejects(f.store.recordNoticeFile({ orderId: id }, ''), { code: 'conflict' });
     await f.store.savePaymentMethod('bank', { bankName: 'Synthetic bank', accountName: 'Payee', accountNumber: '123', confirmed: true, qrAssetId: null, fpsType: 'id', fpsValue: '' });
     const legacy = (await f.store.getPaymentSettings()).methods[0], draft = await f.store.openDataDraft();
     const legacyId = await f.store.createOrder(draft.requestId, { ...f.input, payment: snapshotOf(legacy) });
@@ -277,6 +277,6 @@ test('[static only] new native surfaces use existing controls and contain no net
   const editor = readFileSync('src/ui/OrderEditor.tsx', 'utf8');
   for (const flag of ['autoCorrect={false}', 'autoCapitalize="none"', 'smartInsertDelete={false}', 'spellCheck={false}']) assert.ok(editor.includes(flag));
   const detail = readFileSync('app/order/[id].tsx', 'utf8');
-  assert.match(detail, /data.payment\?\.kind === 'payment_link' \? <Text/);
+  assert.match(detail, /data.payment\?\.kind === 'payment_link' \? <PaymentRequestActions/);
   assert.match(readFileSync('src/ui/OrderPaymentSection.tsx', 'utf8'), /selectedValue\?\.kind === 'payment_link' \? null : selectedValue/);
 });

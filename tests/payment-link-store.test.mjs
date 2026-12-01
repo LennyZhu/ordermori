@@ -356,7 +356,7 @@ for(const action of ['paid','corrected','refunded','cancelled','inconsistent']){
     }finally{f.close();}
   });
 }
-test('[SQLite] reopen preserves formal confirmation and union reads, while all notice paths remain explicitly blocked',async()=>{
+test('[SQLite] reopen preserves formal confirmation and enables V2 notice reads without accepting malformed file records',async()=>{
   const f=await fixture(12,true);try{
     const saved=await create(f),before=await f.store.getStoredOrder(saved.id);
     const reopenedDb=new DatabaseSync(join(f.dir,'live.sqlite'));
@@ -364,8 +364,9 @@ test('[SQLite] reopen preserves formal confirmation and union reads, while all n
       const store=new OrderStore(port(reopenedDb),randomUUID,()=>DATE,undefined,undefined,f.runtime);await store.initialize();
       assert.deepEqual((await store.getStoredOrder(saved.id)).payment,before.payment);
       assert.deepEqual((await store.getOrder(saved.id)).payment,before.payment);
-      await assert.rejects(store.getNoticeContext(saved.id),{code:'payment_link_unavailable'});
-      await assert.rejects(store.recordNoticeFile({orderId:saved.id},''),{code:'payment_link_unavailable'});
+      assert.deepEqual((await store.getNoticeContext(saved.id)).detail.payment,before.payment);
+      assert.equal((await store.getPaymentRequest(saved.id)).version,2);
+      await assert.rejects(store.recordNoticeFile({orderId:saved.id},''),{code:'conflict'});
       assert.deepEqual((await store.getPaymentSettings()).methods,[]);
       assert.deepEqual(PAYMENT_KINDS,['fps','payme','alipayhk','wechat_pay_hk','bank']);
     }finally{reopenedDb.close();}

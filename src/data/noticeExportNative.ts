@@ -22,7 +22,8 @@ export function exportNativeNotice(store: OrderStore, file: NoticeFileRecord, ki
   const ports: NoticeExportPorts = {
     prepare: (record) => prepareNativeNoticeExport(store, record),
     sharingAvailable: async () => { sharingModule = await sharing(); return sharingModule.isAvailableAsync(); },
-    share: async (uri) => { if (!sharingModule) throw missingBuild(); await sharingModule.shareAsync(uri, { mimeType: 'image/png', UTI: 'public.png', dialogTitle: tr('分享付款通知') }); },
+    share: async (uri) => { if (!sharingModule) throw missingBuild(); const media = sharingModule; await store.handoffNoticeFile(file,
+      () => media.shareAsync(uri, { mimeType: 'image/png', UTI: 'public.png', dialogTitle: tr('分享付款通知') }), () => mounted() && AppState.currentState === 'active'); },
     photoPermission: async (request) => {
       const media = photosModule ??= await photos();
       // This is the SDK 58 next API export; true requests iOS add-only access.
@@ -35,7 +36,8 @@ export function exportNativeNotice(store: OrderStore, file: NoticeFileRecord, ki
         return () => subscription.remove();
       },
     }, mounted),
-    savePhoto: async (uri) => { if (!photosModule) throw missingBuild(); await photosModule.Asset.create(uri); },
+    savePhoto: async (uri) => { if (!photosModule) throw missingBuild(); const media = photosModule; await store.handoffNoticeFile(file,
+      async () => { await media.Asset.create(uri); }, () => mounted() && AppState.currentState === 'active'); },
   };
   return exporter.run(kind, file, ports, () => mounted() && AppState.currentState === 'active');
 }

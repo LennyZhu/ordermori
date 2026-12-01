@@ -16,6 +16,7 @@ import { ProductEditorModal } from '../../src/ui/ProductEditorModal';
 import { productPriceInput } from '../../src/domain/catalog';
 import type { ProductInput } from '../../src/domain/catalog';
 import { noticeStateReason } from '../../src/domain/notice';
+import { PaymentRequestActions } from '../../src/ui/PaymentRequestActions';
 
 function actionTitle(action: Action, order: Order) {
   return { mark_paid: tr("手動確認已收款"), correct_payment: tr("糾正誤標付款"), fulfill: order.shipping_method === 'pickup' ? tr("登記已交付") : tr("登記已發貨"), refund: tr("登記整單退款"), cancel: tr("取消訂單") }[action];
@@ -102,7 +103,7 @@ export default function OrderDetailScreen() {
         </View>
       </View>
       <OrderPaymentSection value={data.payment} readOnly />
-      {data.payment?.kind === 'payment_link' ? <Text style={e.caption}>{tr('付款連結的付款通知及複製功能將於下一階段開放。')}</Text> :
+      {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={editable(order, data.financialState)} createNotice /> :
         <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
       {actions.length > 0 && <View style={{ gap: 10 }}><SectionHeading title={tr("跟進訂單")} />
         <Text style={e.caption}>{tr`手動登記事實；App 不核實到帳、不寄貨，亦不執行退款。`}</Text>

@@ -13,6 +13,8 @@ const zh = {
   fpsId:'FPS ID', fpsPhone:'已關聯 FPS 的電話', fpsEmail:'已關聯 FPS 的電郵',
   bankLabel:'銀行', payeeLabel:'收款人', accountLabel:'銀行帳號', qrPayeeLabel:'收款人', qrLabel:'商家提供的官方收款圖片',
   qrReminder:'收款碼可能包含固定金額，請核對收款對象及本單金額是否適用。',
+  linkTitle:'付款連結', linkService:'收款服務', linkDomain:'付款網域',
+  linkInstruction:'請使用商家另行傳送的付款連結。', linkCheck:'付款前請核對收款對象、金額及幣別。',
 };
 const en: Record<keyof typeof zh,string> = {
   title:'Payment Notice', thanks:'Thank you', greeting:'Thank you for your support', buyerLabel:'Buyer', shippingLabel:'Delivery',
@@ -24,6 +26,8 @@ const en: Record<keyof typeof zh,string> = {
   fpsId:'FPS ID', fpsPhone:'Phone linked to FPS', fpsEmail:'Email linked to FPS',
   bankLabel:'Bank', payeeLabel:'Account holder', accountLabel:'Account number', qrPayeeLabel:'Payee', qrLabel:'Official payment image supplied by the shop',
   qrReminder:'This code may include a fixed amount. Check the recipient and whether the code applies to this order’s total.',
+  linkTitle:'Payment link', linkService:'Payment service', linkDomain:'Payment domain',
+  linkInstruction:'Use the payment link sent separately by the shop.', linkCheck:'Check the recipient, amount and currency before paying.',
 };
 export const noticeCopy = { 'zh-HK':zh, en };
 const shippingCopy: Record<NoticeLocale,Record<Shipping,string>> = {

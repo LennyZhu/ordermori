@@ -80,6 +80,10 @@ export const NoticePaper = memo(function NoticePaper({ document: d, width, obser
       <View style={{ flexDirection: squareQr ? 'row' : 'column', alignItems: squareQr ? 'center' : 'stretch', gap: gap(14) }}>
         <View style={{ flex: squareQr ? 1 : undefined, minWidth: 0, gap: gap(7) }}>
           <Copy id="paymentTitle" size={13.5} style={{ fontWeight: '600' }} />
+          {d.version === 2 && <View style={{ gap: gap(5) }}>
+            <Copy id="serviceLabel" size={10.5} style={{ color: muted }} /><Copy id="service" size={13} />
+            <Copy id="domainLabel" size={10.5} style={{ color: muted }} /><Copy id="domain" size={13} />
+          </View>}
           {hasText && <View style={{ gap: gap(5) }}>
           {b.paymentValue && <><Copy id="paymentLabel" size={10.5} style={{ color: muted }} /><Copy id="paymentValue" size={13} /></>}
           {b.bank && <>{['bank', 'payee', 'account'].map((key) => <View key={key} style={{ gap: gap(2) }}><Copy id={`${key}Label`} size={10.5} style={{ color: muted }} /><Copy id={key} size={13} /></View>)}</>}
@@ -93,6 +97,7 @@ export const NoticePaper = memo(function NoticePaper({ document: d, width, obser
         </View>}
       </View>
       {!!b.qrReminder && <Copy id="qrReminder" size={10} style={{ color: muted }} />}
+      {d.version === 2 && <><Copy id="linkInstruction" size={11} /><Copy id="linkCheck" size={10} style={{ color: muted }} /></>}
     </View>
     {!!b.note && <View style={{ marginTop: gap(18), gap: gap(5) }}><Copy id="noteLabel" size={11} style={{ fontWeight: '600' }} /><Copy id="note" /></View>}
     <View collapsable={false} onLayout={observe.footer} style={{ marginTop: gap(15), paddingTop: gap(11), borderTopWidth: gap(0.55), borderTopColor: line, gap: gap(5) }}>

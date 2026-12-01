@@ -9,7 +9,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { usePro } from '../../../src/ui/usePro';
 import { useApp } from '../../../src/AppProvider';
 import { DomainError, editable, errorMessage } from '../../../src/domain/model';
-import { buildNotice, firstNoticeLocale, noticeFileLocale, noticeFileBranding, noticeProblems, noticeSourceKey, templateName, noticeLocaleName, NOTICE_LOCALES, NOTICE_TEMPLATES } from '../../../src/domain/notice';
+import { buildNotice, firstNoticeLocale, noticeFileLocale, noticeFileBranding, noticeSourceKey, templateName, noticeLocaleName, NOTICE_LOCALES, NOTICE_TEMPLATES } from '../../../src/domain/notice';
 import type { NoticeContext, NoticeDocument, NoticeFileRecord, NoticePreferences, NoticeLocale, NoticeTemplate } from '../../../src/domain/notice';
 import { noticeFailure } from '../../../src/domain/noticeDiagnostics';
 import { canSaveNoticePreview, initialNoticePreview, noticePreviewReducer, noticeRenderIdentity } from '../../../src/domain/noticePreviewState';
@@ -19,8 +19,11 @@ import type { NoticePreview } from '../../../src/ui/NoticeCapture';
 import { NoticeFilesModal } from '../../../src/ui/NoticeFilesModal';
 import { NoticeExportActions } from '../../../src/ui/NoticeExportActions';
 import { prepareNativeNoticeExport } from '../../../src/data/noticeExportNative';
+import { PaymentRequestActions } from '../../../src/ui/PaymentRequestActions';
 import { ActionButton, TextAction, e } from '../../../src/ui/editorial';
 import { ErrorNotice, Loading, color, s } from '../../../src/ui/common';
+import { noticePreviewLoadProblem, noticePreviewProblem } from '../../../src/ui/noticePreviewProblem';
+import type { NoticePreviewProblem } from '../../../src/ui/noticePreviewProblem';
 
 export default function NoticeScreen() {
   const { locale: appLocale } = useLanguage();
@@ -29,34 +32,40 @@ export default function NoticeScreen() {
   const { id } = useLocalSearchParams<{ id: string }>(); const { store, version } = useApp(); const router = useRouter();
   const [context, setContext] = useState<NoticeContext | null>(null); const [files, setFiles] = useState<NoticeFileRecord[]>([]);
   const [error, setError] = useState(''); const [retry, setRetry] = useState(0); const [busy, setBusy] = useState(false); const [history, setHistory] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<{ id: string; problem: NoticePreviewProblem } | null>(null);
   const [selection, setSelection] = useState<{template: NoticeTemplate; locale: NoticeLocale} | null>(null); const [switchFailed, setSwitchFailed] = useState(false);
-  const lock = useRef(false); const reloadEpoch = useRef(0); const alive = useRef(true); const logTemplate = useRef<NoticeTemplate>('editorial'); const { width } = useWindowDimensions();
+  const lock = useRef(false); const reloadEpoch = useRef(0); const alive = useRef(true); const { width } = useWindowDimensions();
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useFocusEffect(useCallback(() => { setRetry((n) => n + 1); }, []));
+  useFocusEffect(useCallback(() => { setSelection(null); setSwitchFailed(false); setRetry((n) => n + 1); }, []));
   useEffect(() => {
     let active = true; const epoch = ++reloadEpoch.current;
     void (async () => {
-      let [next, saved] = await Promise.all([store.getNoticeContext(id), store.listNoticeFiles(id).catch((cause: unknown) => { throw noticeFailure('file-list', logTemplate.current, cause); })]);
+      const [loaded, listed] = await Promise.allSettled([store.getNoticeContext(id), store.listNoticeFiles(id)]);
       if (!active || epoch !== reloadEpoch.current) return;
+      if (listed.status === 'fulfilled') setFiles(listed.value);
+      if (loaded.status === 'rejected') throw loaded.reason;
+      if (listed.status === 'rejected') throw listed.reason;
+      let next = loaded.value, saved = listed.value;
       const locale = firstNoticeLocale(next, saved, initialLocale.current);
       if (locale !== next.preferences.locale) {
         try { await store.saveNoticePreferences(id, next.detail.order.revision, next.preferences.revision, { ...next.preferences, locale }); }
         catch (cause) { if (!(cause instanceof DomainError) || !['conflict','locked'].includes(cause.code)) throw cause; }
         [next, saved] = await Promise.all([store.getNoticeContext(id), store.listNoticeFiles(id)]);
       }
-      if (active && epoch === reloadEpoch.current) { setContext(next); setFiles(saved); setError(''); }
-    })().catch((cause: unknown) => { if (active && epoch === reloadEpoch.current) setError(noticeFailure('settings-read', logTemplate.current, cause).message); });
+      if (active && epoch === reloadEpoch.current) { setContext(next); setFiles(saved); setError(''); setLoadFailure(null); }
+    })().catch((cause: unknown) => {
+      if (active && epoch === reloadEpoch.current) setLoadFailure({ id, problem: noticePreviewLoadProblem(cause) });
+    });
     return () => { active = false; };
   }, [id, store, version, retry]);
   const derived = useMemo(() => {
-    if (!context) return { document: null, problems: [] };
-    const problems = noticeProblems(context);
-    try { return { document: problems.length ? null : buildNotice(context), problems }; }
-    catch (cause) { return { document: null, problems: [errorMessage(cause)] }; }
+    if (!context) return { document: null, problem: null };
+    try { return { document: buildNotice(context), problem: null }; }
+    catch { return { document: null, problem: noticePreviewProblem(context) }; }
   }, [context]);
   async function preferences(input: Pick<NoticePreferences, 'template' | 'locale' | 'includeNote'> & { removeBranding?: boolean; confirmedNote?: string }) {
     if (!context || lock.current) return; lock.current = true; const epoch = ++reloadEpoch.current;
-    logTemplate.current = input.template; setSelection({template: input.template,locale: input.locale}); setSwitchFailed(false); setBusy(true); setError('');
+    setSelection({template: input.template,locale: input.locale}); setSwitchFailed(false); setBusy(true); setError('');
     let wrote = false;
     try {
       await store.saveNoticePreferences(id, context.detail.order.revision, context.preferences.revision, input);
@@ -91,7 +100,47 @@ export default function NoticeScreen() {
       ]);
     } catch (cause) { setError(errorMessage(cause)); }
   }
-  if (!context || context.detail.order.id !== id) return error ? <View style={e.content}><ErrorNotice message={trMessage(error)} retry={() => setRetry((n) => n + 1)} /></View> : <Loading />;
+  const editOrder = () => router.push({ pathname: '/order/edit/[id]', params: { id } });
+  const loadProblem = loadFailure?.id === id ? loadFailure.problem : null;
+  const problem = loadProblem ?? (context?.detail.order.id === id ? derived.problem : null);
+  if (problem) {
+    const historyFiles = files.filter(file => file.orderId === id);
+    return <SafeAreaView edges={['left', 'right', 'bottom']} style={s.page}>
+      <ScrollView contentContainerStyle={e.content}>
+        <View style={[e.surface, e.inset]}>
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+            <Ionicons name="information-circle-outline" size={20} color={color.muted} accessible={false} />
+            <Text accessibilityRole="header" style={[e.sectionTitle, { flex: 1, minWidth: 0 }]}>{tr('暫時無法製作付款通知')}</Text>
+          </View>
+          <Text accessibilityLiveRegion="polite" style={e.body}>{trMessage(problem.reason)}</Text>
+          {problem.guidance && <Text style={e.caption}>{trMessage(problem.guidance)}</Text>}
+          {problem.action === 'edit' && <ActionButton title={tr('修改訂單')} icon="create-outline" onPress={editOrder} />}
+          {problem.action === 'retry' && <ActionButton title={tr('重試')} secondary onPress={() => setRetry(n => n + 1)} />}
+          {problem.action === 'shopSnapshot' && <ActionButton title={tr('明確補齊店舖快照')} busy={busy} onPress={() => { void shopSnapshot(); }} />}
+          {problem.action === 'note' && context && <>
+            <TextAction title={tr('重新確認目前備註給客人查看')} disabled={busy} onPress={consentNote} />
+            <TextAction title={tr('不包含')} disabled={busy} onPress={() => { void preferences({ ...context.preferences, includeNote: false }); }} />
+          </>}
+          {problem.action === 'legacyPayment' && <>
+            <ActionButton title={tr('修改訂單及收款快照')} onPress={editOrder} />
+            <Text style={e.caption}>{tr('店舖新設定不會回寫舊單。請在修改訂單頁明確選擇已確認的收款方式並儲存；不會新增訂單或扣額度。')}</Text>
+            <TextAction title={tr('管理店舖收款資料')} onPress={() => router.push('/shop/payments')} />
+          </>}
+          {(problem.action === 'shopSnapshot' || problem.action === 'note') && !!error && <ErrorNotice message={trMessage(error)} />}
+        </View>
+        {historyFiles.length > 0 && <View style={[e.surface, e.inset]}>
+          <Pressable accessibilityRole="button" onPress={() => setHistory(true)} style={[e.row, { minHeight: 44 }]}>
+            <Ionicons name="folder-open-outline" size={20} color={color.ink} />
+            <Text style={[e.fieldLabel, { flex: 1 }]}>{tr`本機 PNG 檔案 · ${historyFiles.length}`}</Text>
+            <Ionicons name="chevron-forward" size={16} color={color.muted} />
+          </Pressable>
+          <Text style={e.caption}>{tr('仍可查看已儲存的歷史付款通知。')}</Text>
+        </View>}
+      </ScrollView>
+      {history && historyFiles.length > 0 && <NoticeFilesModal store={store} files={historyFiles} onClose={() => setHistory(false)} onRemoved={() => setRetry(n => n + 1)} />}
+    </SafeAreaView>;
+  }
+  if (!context || context.detail.order.id !== id) return <Loading />;
   const canEdit = editable(context.detail.order, context.detail.financialState);
   const nativeReady = !!UIManager.getViewManagerConfig('RNSVGSvgView');
   const selectedTemplate = selection?.template ?? context.preferences.template;
@@ -138,6 +187,9 @@ export default function NoticeScreen() {
         <Ionicons name={context.preferences.removeBranding && pro.hasPro ? 'checkbox' : 'square-outline'} size={21} color={color.ink} /><Text style={[e.caption, { flex: 1 }]}>{tr('移除 OrderMori 署名 · Pro')}</Text>
       </Pressable>
       <Text style={e.caption}>{tr`兩款模板均免費 · 只讀取已保存的訂單快照`}</Text>
+      {context.detail.payment?.kind === 'payment_link' && <>
+        <PaymentRequestActions id={id} sourceRevision={`${context.detail.order.revision}:${context.preferences.revision}`} />
+      </>}
       {!!context.detail.order.note && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: context.preferences.includeNote, disabled: busy || !canEdit }} disabled={busy || !canEdit} onPress={confirmNote} style={[e.row, { minHeight: 44 }]}>
         <Ionicons name={context.preferences.includeNote ? 'checkbox' : 'square-outline'} size={21} color={color.ink} /><Text style={[e.caption, { flex: 1 }]}>{tr`包含已確認給客人看的訂單備註`}</Text>
       </Pressable>}
@@ -151,15 +203,7 @@ export default function NoticeScreen() {
       {!busy && <><TextAction title={tr("重試所選模板")} onPress={() => { void preferences({ ...context.preferences, template: selectedTemplate, locale: selectedLocale }); }} /><TextAction title={tr`返回已儲存的${tr(templateName[context.preferences.template])}`} onPress={() => { setSelection(null); setSwitchFailed(false); setError(''); }} /></>}
     </View>{historyControl}</ScrollView> : derived.document && nativeReady ? <NoticeWorkspace key={`${derived.document.orderId}:${derived.document.orderRevision}:${derived.document.preferencesRevision}:${derived.document.locale}:${derived.document.branding}:${width}`} document={derived.document} file={currentFile} width={width - 40} onSaved={() => setRetry((n) => n + 1)} header={controls} footer={historyControl} /> :
       <ScrollView contentContainerStyle={{ paddingBottom: 16 }}>{controls}<View style={e.content}>
-        {derived.problems.map((problem) => <Text key={problem} style={e.body}>{trMessage(problem)}</Text>)}
         {!nativeReady && <Text style={e.body}>{tr`請先重新構建包含 view-shot 及 SVG 的 Development Build，才能生成付款通知。`}</Text>}
-        {canEdit && <>
-          {!context.detail.order.shop_name_snapshot.trim() && <ActionButton title={tr("明確補齊店舖快照")} secondary disabled={busy} onPress={() => { void shopSnapshot(); }} />}
-          {context.preferences.includeNote && context.preferences.noteSnapshot !== context.detail.order.note && <TextAction title={tr("重新確認目前備註給客人查看")} onPress={consentNote} />}
-          <TextAction title={tr("修改訂單及收款快照")} icon="create-outline" onPress={() => router.push({ pathname: '/order/edit/[id]', params: { id } })} />
-          <Text style={e.caption}>{tr`店舖新設定不會回寫舊單。請在修改訂單頁明確選擇已確認的收款方式並儲存；不會新增訂單或扣額度。`}</Text>
-          <TextAction title={tr("管理店舖收款資料")} onPress={() => router.push('/shop/payments')} />
-        </>}
       </View>{historyControl}</ScrollView>}
     {history && <NoticeFilesModal store={store} files={files} onClose={() => setHistory(false)} onRemoved={() => setRetry((n) => n + 1)} />}
   </SafeAreaView>;
@@ -175,6 +219,10 @@ function NoticeWorkspace({ document: initialDocument, file, width, onSaved, head
   const lock = useRef(false); const alive = useRef(true); const temp = useRef<string | null>(null);
   const page = useRef<ComponentRef<typeof ScrollView>>(null); const captureTop = useRef(0); const { height } = useWindowDimensions();
   const prepareCapture = useCallback(() => { page.current?.scrollTo({ y: Math.max(0, captureTop.current), animated: false }); }, []);
+  const authorizeCapture = useCallback(async () => {
+    const current = await store.getPaymentRequest(document.orderId);
+    if (noticeSourceKey(current) !== noticeSourceKey(document)) throw new DomainError('stale_task', '訂單已改變或任務已取消，請重新預覽。');
+  }, [store, document]);
   const onSavedRef = useRef(onSaved); useEffect(() => { onSavedRef.current = onSaved; }, [onSaved]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; if (temp.current) void releaseNoticeCapture(temp.current); }; }, []);
   useEffect(() => {
@@ -197,7 +245,7 @@ function NoticeWorkspace({ document: initialDocument, file, width, onSaved, head
   async function ready(ticket: number, result: NoticePreview) {
     try {
       if (result.template !== document.template || result.identity !== identity) throw new DomainError('conflict', '預覽模板或資料來源不一致，請重試。');
-      const current = buildNotice(await store.getNoticeContext(document.orderId));
+      const current = await store.getPaymentRequest(document.orderId);
       if (!alive.current || ticket !== generation.current || noticeSourceKey(current) !== noticeSourceKey(document) || AppState.currentState !== 'active') throw new DomainError('stale_task', '訂單已改變或任務已取消，請重新預覽。');
       if (temp.current) await releaseNoticeCapture(temp.current);
       if (!alive.current || ticket !== generation.current) { await releaseNoticeCapture(result.uri); return; }
@@ -216,11 +264,11 @@ function NoticeWorkspace({ document: initialDocument, file, width, onSaved, head
     <View onLayout={({ nativeEvent: { layout } }) => { captureTop.current = layout.y; }} style={{ height: Math.min(420, Math.max(180, height * 0.46)), marginHorizontal: 20, marginVertical: 10, borderRadius: 12, overflow: preview ? 'hidden' : 'visible', backgroundColor: color.surface }}>
       {preview && state.phase === 'ready' ? <ScrollView nestedScrollEnabled minimumZoomScale={1} maximumZoomScale={4} automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never">
         <Image source={{ uri: preview.uri }} resizeMode="contain" style={{ width, height: width * preview.height / preview.width }} onLoad={() => dispatch({ type: 'displayed', generation: state.generation, identity })} onError={() => fail(state.generation, new DomainError('notice', 'PNG 未能顯示，請重新產生。'))} />
-      </ScrollView> : state.phase === 'error' ? <View style={e.content}><Text style={e.body}>{tr`${tr(templateName[document.template])}預覽未成功，請重試。`}</Text></View> : captureEnabled ? <NoticeCapture key={state.generation} document={document} width={width} prepare={prepareCapture} onReady={(result) => { void ready(state.generation, result); }} onError={(cause) => fail(state.generation, cause)} /> : <View style={e.content}><Text style={e.caption}>{tr`正在讀取已儲存 PNG…`}</Text></View>}
+      </ScrollView> : state.phase === 'error' ? <View style={e.content}><Text style={e.body}>{tr`${tr(templateName[document.template])}預覽未成功，請重試。`}</Text></View> : captureEnabled ? <NoticeCapture key={state.generation} document={document} width={width} prepare={prepareCapture} authorize={authorizeCapture} onReady={(result) => { void ready(state.generation, result); }} onError={(cause) => fail(state.generation, cause)} /> : <View style={e.content}><Text style={e.caption}>{tr`正在讀取已儲存 PNG…`}</Text></View>}
     </View>
     <View style={{ paddingHorizontal: 20, gap: 8 }}>
       {!!state.error && <ErrorNotice message={state.error} />}
-      {preview && <Text style={e.caption}>{tr`${tr(templateName[document.template])} PNG · ${preview.width} × ${preview.height} px · ${reused ? tr("本機已儲存圖片") : tr`擷取 ${(preview.captureMs / 1000).toFixed(2)} 秒`}。請核對首末商品、總額、收款碼及頁尾；尺寸吻合不等於內容或掃碼驗證通過。`}</Text>}
+      {preview && <Text style={e.caption}>{document.version === 2 ? tr('請核對首末商品、總額、收款服務、付款網域及頁尾；圖片不包含完整付款連結。') : tr`${tr(templateName[document.template])} PNG · ${preview.width} × ${preview.height} px · ${reused ? tr("本機已儲存圖片") : tr`擷取 ${(preview.captureMs / 1000).toFixed(2)} 秒`}。請核對首末商品、總額、收款碼及頁尾；尺寸吻合不等於內容或掃碼驗證通過。`}</Text>}
       {state.saved && <Text accessibilityLiveRegion="polite" style={[e.caption, { color: color.green }]}>{tr`PNG 已保存到 App 本機檔案。分享及相簿副本由你分別操作。`}</Text>}
       {state.saved && file ? <NoticeExportActions key={file.id} store={store} file={file} onBusyChange={setExporting} /> : <ActionButton title={state.saved ? tr("已儲存到本機檔案") : tr("產生並儲存 PNG")} icon="document-outline" disabled={exporting || !canSaveNoticePreview(state, identity, document.template)} busy={busy} onPress={() => { void save(); }} />}
       <TextAction title={state.error ? tr("重新產生預覽") : tr("重新產生 / 檢查內容")} disabled={busy || exporting} onPress={reset} />

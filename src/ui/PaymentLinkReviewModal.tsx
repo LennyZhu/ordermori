@@ -17,7 +17,7 @@ export function PaymentLinkReviewModal({ state, onConfirm, onCancel }: { state: 
       {details && <>
         <View style={[e.surface, e.inset]}><Text style={e.caption}>{tr('收款服務名稱')}</Text><Text style={e.body}>{details.serviceName}</Text>
           {!!details.accountName && <><Text style={e.caption}>{tr('收款人名稱')}</Text><Text style={e.body}>{details.accountName}</Text></>}
-          <Text style={e.caption}>{tr('實際主機')}</Text><Text style={e.fieldLabel}>{details.displayHost}</Text>
+          <Text style={e.caption}>{tr('付款網域')}</Text><Text style={e.fieldLabel}>{details.displayHost}</Text>
           <Text style={e.caption}>{tr('本單付款連結')}</Text><Text style={e.body}>{details.paymentUrl}</Text>
           <Text style={e.caption}>{tr('應付總額')}</Text><Text style={e.numeric}>{details.currency} · {money(details.totalMinor)}</Text>
         </View>

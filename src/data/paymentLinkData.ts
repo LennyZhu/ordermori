@@ -9,7 +9,6 @@ export const unavailablePaymentLinkRuntime: PaymentLinkRuntime = {
   sha256: async () => { throw linkError(); }, nonce: () => { throw linkError(); }, nowMs: () => performance.now(),
 };
 export function linkError() { return new DomainError('payment_link_data', '付款連結資料或確認會話無效，請重新核對。'); }
-export function linkNotAvailable() { return new DomainError('payment_link_unavailable', '此開發階段尚未開放付款連結的付款通知、複製或分享。'); }
 export type OrderWriteInput = Omit<OrderInput, 'payment'> & { payment?: StagedPaymentSnapshot | null };
 export type StoredOrderDetail = Omit<OrderDetail, 'payment'> & { payment: StagedPaymentSnapshot | null };
 export type LinkDraftSelection = Pick<PaymentLinkSnapshotV2, 'kind' | 'methodId' | 'shopId' | 'revision' | 'serviceName' | 'accountName' | 'paymentUrl'> & { draftVersion: 1 };
@@ -18,6 +17,13 @@ export type DataDraft = Omit<Draft, 'input'> & { input: OrderInput | LinkDraftIn
 export type LinkReviewTarget = { requestId: string } | { orderId: string; revision: number };
 export interface LinkCommitOptions { paymentLinkConfirmationToken?: string }
 export function isLinkDraftInput(input: OrderInput | LinkDraftInput): input is LinkDraftInput { return input.payment?.kind === 'payment_link'; }
+
+// Retaining a stored selection permits unrelated edits. It grants no new
+// confirmation or output eligibility; those always use current product policy.
+export function samePaymentLinkSelection(next: PaymentLinkSnapshotV2, stored: StagedPaymentSnapshot | null | undefined): boolean {
+  return stored?.kind === 'payment_link' && next.methodId === stored.methodId && next.shopId === stored.shopId &&
+    next.revision === stored.revision && next.serviceName === stored.serviceName && next.accountName === stored.accountName && next.paymentUrl === stored.paymentUrl;
+}
 
 export function copyOrderWriteInput(input: OrderWriteInput): OrderWriteInput {
   // Capture without moving malformed-input errors ahead of the transaction's

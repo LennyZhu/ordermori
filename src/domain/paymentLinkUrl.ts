@@ -1,7 +1,7 @@
 import { DomainError } from './model.ts';
 
 export const PAYMENT_URL_MAX_BYTES = 8192;
-export type PaymentUrlErrorCode = 'url_too_long' | 'url_characters' | 'url_scheme' | 'url_authority' | 'url_credentials' | 'url_format';
+export type PaymentUrlErrorCode = 'url_too_long' | 'url_characters' | 'url_scheme' | 'url_authority' | 'url_credentials' | 'url_format' | 'url_domain';
 const messages: Record<PaymentUrlErrorCode, string> = {
   url_too_long: '付款連結最多 8,192 個 UTF-8 位元組；未截斷內容。',
   url_characters: '付款連結不能包含空白、控制字元、方向控制字元或反斜線。',
@@ -9,6 +9,7 @@ const messages: Record<PaymentUrlErrorCode, string> = {
   url_authority: '付款連結的主機或連接埠格式不支援，請核對原始連結。',
   url_credentials: '付款連結不能包含使用者名稱或密碼。',
   url_format: '付款連結格式不完整，請核對原始連結。',
+  url_domain: '請輸入包含完整網域的 HTTPS 付款連結。',
 };
 function fail(code: PaymentUrlErrorCode): never { throw new DomainError(code, messages[code]); }
 
@@ -70,4 +71,14 @@ export function validatePaymentUrl(value: unknown): ValidatedPaymentUrl {
   }
   const port = parsed.port || null;
   return { original, hostname, port, displayHost: hostname + (port === null ? '' : `:${port}`) };
+}
+
+// Current product policy, separate from historical snapshot/backup integrity.
+// Standard IP literals retain their existing policy; this adds no reachability,
+// public suffix, payment-provider or trust check. Return the untouched input.
+export function validateCurrentPaymentUrl(value: unknown): ValidatedPaymentUrl {
+  const parsed = validatePaymentUrl(value), host = parsed.hostname;
+  const ipLiteral = host.startsWith('[') || /^(?:\d+\.){3}\d+$/.test(host);
+  if (!ipLiteral && host.split('.').length < 2) fail('url_domain');
+  return parsed;
 }

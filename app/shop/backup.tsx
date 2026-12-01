@@ -32,7 +32,7 @@ export default function BackupScreen() {
     finally { lock.current = false; if (alive.current) setBusy(''); }
   }
   function build() {
-    Alert.alert(tr("建立未加密備份"), tr("備份包含買家、訂單及收款資料。請妥善保管，只儲存到你信任的位置；不會自動上傳。"), [
+    Alert.alert(tr("建立未加密備份"), tr('備份包含完整訂單、收款資料及可能含存取權杖的付款連結，檔案未加密。請只儲存到可信位置，不要把完整備份傳給客人。'), [
       { text:tr("取消"),style:'cancel' }, { text:tr("建立備份"),onPress:() => { void run("正在建立及核對備份…",async() => {
         const preview = await createBackup(store); await releaseBackup(createdRef.current); createdRef.current = preview;
         if (alive.current) { setCreated(preview); setLast(preview.createdAt); setMessage('備份已在本機建立並核對。請繼續儲存到「檔案」。'); }
@@ -53,6 +53,7 @@ export default function BackupScreen() {
     <View style={{gap:8}}><View style={e.row}><Ionicons name="folder-open-outline" size={22} color={color.ink}/><Text style={e.sectionTitle}>{tr`把資料留在自己手上`}</Text></View>
       <Text style={e.body}>{tr`將店舖、訂單、常用商品、草稿、收款原圖及本機付款通知，保存為一份完整備份。`}</Text>
       <Text style={e.caption}>{tr`備份未加密，可能包含買家及收款資料。校驗可檢查損壞，不能證明來源可信。請只還原你信任的備份。`}</Text></View>
+    <Text style={e.caption}>{tr('備份包含完整訂單、收款資料及可能含存取權杖的付款連結，檔案未加密。請只儲存到可信位置，不要把完整備份傳給客人。')}</Text>
     <View style={{gap:10}}><ActionButton title={tr("建立備份")} icon="archive-outline" busy={!!busy && busy.startsWith('正在建立')} disabled={!!busy} onPress={build}/>
       <ActionButton title={tr("從備份還原")} icon="document-outline" secondary disabled={!!busy} onPress={() => { void run("正在只讀檢查備份…",async() => {
         const preview=await chooseBackup();

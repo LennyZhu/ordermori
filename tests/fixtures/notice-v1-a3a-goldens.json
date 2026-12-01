@@ -1,0 +1,325 @@
+{
+  "baseline": "60870dcc48be9f31da29c09c187d90210a4f6a90",
+  "cases": [
+    {
+      "kind": "fps",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "13833860f9f6d7dc45f694cf047ef4aa40034f707c280996ca9a4a26acfffa48",
+      "textHash": "6f1bd185edfccd46ada57b12f3652b637c07d6139fdbc0a4a148526e0f4f5188"
+    },
+    {
+      "kind": "fps",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "9fd3ef8f8b1aa27109fb5086ab68e6317acf742f5cbe4b10b9a130962375c54f",
+      "textHash": "9c40abe255b912feb56caeb5310703af0fe24ae7e40cdfe2496076a64b7e7ab0"
+    },
+    {
+      "kind": "fps",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "f15f2119311578bee19129419a22db4b29199c5ee026a73fcb132828de1d7d0f",
+      "textHash": "fc5fec95d99ab83b42bd7980a88034f29250d3cdc6f0b5b3f74bd2a2ef471bae"
+    },
+    {
+      "kind": "fps",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "76bcfa14d1af112c0d7b5105b5d9086a476034d227e4fc80d11286d198998208",
+      "textHash": "434585dcb03269d971db53faa4da5214c4890d8cedf1403bbfb9b57a6afc84be"
+    },
+    {
+      "kind": "fps",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "1ef16af8167ad20886a33e50e561112238f48e04a239f274735c3bd3edd60a87",
+      "textHash": "6f1bd185edfccd46ada57b12f3652b637c07d6139fdbc0a4a148526e0f4f5188"
+    },
+    {
+      "kind": "fps",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "549a551f330368b5e61613a05869acf5f3035221df673d5536968fd8e8edde80",
+      "textHash": "9c40abe255b912feb56caeb5310703af0fe24ae7e40cdfe2496076a64b7e7ab0"
+    },
+    {
+      "kind": "fps",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "ac3da3df2d0def55336b14d95bb3d0a4d7833f814af6e96792621b49ef38404c",
+      "textHash": "fc5fec95d99ab83b42bd7980a88034f29250d3cdc6f0b5b3f74bd2a2ef471bae"
+    },
+    {
+      "kind": "fps",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "59c415e27e3fde28c0e5837f6ce3da73e89ed9356c719075caadb5fddb695179",
+      "textHash": "434585dcb03269d971db53faa4da5214c4890d8cedf1403bbfb9b57a6afc84be"
+    },
+    {
+      "kind": "payme",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "229e8d037958f637c3a7861b44ffe6ef30a6f764134c8bcac04582be18093091",
+      "textHash": "75d744f76505ca74ffe95f4a79f6ae99bbf8f7e0697305baafaff4f3482d4446"
+    },
+    {
+      "kind": "payme",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "ac1f36d595c4056bdcbeb3bb46983dea88fa0ef76ab7f6174dc6c434a45bd653",
+      "textHash": "b10c4626aa9ab630dd976a886414e04b6d319c4ea7cfc8c494bdd80a5aa3d069"
+    },
+    {
+      "kind": "payme",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "30165e637d7c9d4e7a6fdc6e75992e4ce04314348d63b47d4019413e7c94940f",
+      "textHash": "53c066bdc436a4a12370bb2f5e512ae070bc3479730c5f790095f686416e994b"
+    },
+    {
+      "kind": "payme",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "5dac3bc2dbd1ff756449d82091ca8d8a950478b33dcad01a9624e1f46ad7a956",
+      "textHash": "02a70c91b9332f37c3499e77bce83928902324f238b89a23402d44fb6e2a745f"
+    },
+    {
+      "kind": "payme",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "1fd78a16f7b4bacd5b73866268884c80a7a6a41288b945682667e540581fe015",
+      "textHash": "75d744f76505ca74ffe95f4a79f6ae99bbf8f7e0697305baafaff4f3482d4446"
+    },
+    {
+      "kind": "payme",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "1d627f729c16436fe26ac83ce45964fe2877debadada3874ffc19f12c11aaf24",
+      "textHash": "b10c4626aa9ab630dd976a886414e04b6d319c4ea7cfc8c494bdd80a5aa3d069"
+    },
+    {
+      "kind": "payme",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "1a01d5807fc4a855ecbe295ffd0734a606010f0eff6fc2aa6dfee3483ba94735",
+      "textHash": "53c066bdc436a4a12370bb2f5e512ae070bc3479730c5f790095f686416e994b"
+    },
+    {
+      "kind": "payme",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "8329a13d2c6aa77a130c0daba2bd649f6d8b73e67a42acd1cc219e0e4e0de78e",
+      "textHash": "02a70c91b9332f37c3499e77bce83928902324f238b89a23402d44fb6e2a745f"
+    },
+    {
+      "kind": "alipayhk",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "a86e4fabae3da7a5fa57e40efc5a144a587c3cdac2a9e877472737e33ce94b46",
+      "textHash": "c26d5373f1042eb667cc984ad8e2de884046b4abae507b9ae7d1c2930928aca9"
+    },
+    {
+      "kind": "alipayhk",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "2b76646b332609c613732b4fb8ba9ed7b944f8d72693a240ce5c740abea6bd19",
+      "textHash": "fd1cb28bd0656201798b3add8053c41b06182dc6ca3f38f2e6785b44a03d62cc"
+    },
+    {
+      "kind": "alipayhk",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "16405377d683d60059e34b045a8a58fb734f5315cd76ef04be0ae7121ee07a70",
+      "textHash": "ceb3de4d36acbef74794bf86eadae05919d146c2620357d8c118a50c28e8f0df"
+    },
+    {
+      "kind": "alipayhk",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "10cb192c260d0aa9c0a83108de4896c1319939b274a9ee7776f24052899ad930",
+      "textHash": "a027a3b7cbe9eea3e805fb8886d089cc831c48e6453e427696caa1077832a361"
+    },
+    {
+      "kind": "alipayhk",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "aed49cc7e3c5b257952070b4e83021ed676627a3d51adc50c51175c3825631ee",
+      "textHash": "c26d5373f1042eb667cc984ad8e2de884046b4abae507b9ae7d1c2930928aca9"
+    },
+    {
+      "kind": "alipayhk",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "938b697885640bd5c6055c205e6327f98f5df1225e0f2091ba06a78e07672d89",
+      "textHash": "fd1cb28bd0656201798b3add8053c41b06182dc6ca3f38f2e6785b44a03d62cc"
+    },
+    {
+      "kind": "alipayhk",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "76825e24f8d0d787a8c4a2783930ae6c2edaf5580d4d933c5b1b377e0b2aaeae",
+      "textHash": "ceb3de4d36acbef74794bf86eadae05919d146c2620357d8c118a50c28e8f0df"
+    },
+    {
+      "kind": "alipayhk",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "3c72141650cc3a14fa9118fcc8fc9232b6a1dda87d3d54885206a17c439c8cd6",
+      "textHash": "a027a3b7cbe9eea3e805fb8886d089cc831c48e6453e427696caa1077832a361"
+    },
+    {
+      "kind": "wechat_pay_hk",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "76b8aa47e102c2206a764c555a6328489db524b4cc479297375e258bd763a8c8",
+      "textHash": "a33da171dc4d19a80d5cdfaa49920981415c823595de5e324d6950ce55211aeb"
+    },
+    {
+      "kind": "wechat_pay_hk",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "d6af454edb0d6379acf04687009d01cabbfc24b5815822c13d324225ce308766",
+      "textHash": "a985ceeeebed2f7a6f40de8c189ce19197b0cb5ad9be7ed649a4ca08b8e136aa"
+    },
+    {
+      "kind": "wechat_pay_hk",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "bb2d337eb6427c07c73e8fda653569fd97bab58ac68b27117f09648199c45f3c",
+      "textHash": "6151568482d59eecfed95c11dfefda275f3194f4f341f6f8feae3edfa4ae642f"
+    },
+    {
+      "kind": "wechat_pay_hk",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "c8ff8579bc46a7f10221b1acdc09ef84c25e8352d785d8d2bff13e9535deafc8",
+      "textHash": "276f47a2c1e5d785b61db7db44647433d6e7a2609174191ec9aa204793837e65"
+    },
+    {
+      "kind": "wechat_pay_hk",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "703b44689d35698877e1a768b0c94e9b3436c72470d3fd01c44160e689418b49",
+      "textHash": "a33da171dc4d19a80d5cdfaa49920981415c823595de5e324d6950ce55211aeb"
+    },
+    {
+      "kind": "wechat_pay_hk",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "1a513c5ff742e9bafc0c136ed1f3a4f5c7302368803b79afde9179311ae7ef00",
+      "textHash": "a985ceeeebed2f7a6f40de8c189ce19197b0cb5ad9be7ed649a4ca08b8e136aa"
+    },
+    {
+      "kind": "wechat_pay_hk",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "77067a3ec633f3193b7d61b5272cbfd64ef5737459c9b64f6f78e21d9ed6508c",
+      "textHash": "6151568482d59eecfed95c11dfefda275f3194f4f341f6f8feae3edfa4ae642f"
+    },
+    {
+      "kind": "wechat_pay_hk",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "66c73b2226ea746fc08d5b87768c256ba32643764882a6c35971bef1d723efa8",
+      "textHash": "276f47a2c1e5d785b61db7db44647433d6e7a2609174191ec9aa204793837e65"
+    },
+    {
+      "kind": "bank",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "53f4d4675b149a59f7a7f248318467121b73cba35e73a782a6de6a30a5912f58",
+      "textHash": "416b8f24ff53e89cfd88cdb3c89d8636c3bf5c91eedc2b3e90514423b5db8db9"
+    },
+    {
+      "kind": "bank",
+      "template": "editorial",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "419f6b64d5df80331164e9d6142fae2e8f02e549666e731d6ac2e5a7983cbd76",
+      "textHash": "0553e8226f631d7a1c5727332fd977258f170bc005a2a58b574db2c2d7a84a20"
+    },
+    {
+      "kind": "bank",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "66171203b9f5d360691a02d781a4261ba4687627e9190d0d59373d37a0751a6e",
+      "textHash": "522f3405ae94f3c16fff5ad5a1328025dc04f99dfc9983de337fe2cf99fe6b32"
+    },
+    {
+      "kind": "bank",
+      "template": "editorial",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "f4c41917384e367cf6b6146bf3ad53e2df199a47d012e711566dd39cdb9071f0",
+      "textHash": "3227aed3d89a60eb2e4e529a71bd8bc003ae7f258b94749bb177d45270c0839a"
+    },
+    {
+      "kind": "bank",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": false,
+      "sourceHash": "7c889208938649bb737b07feeff440899d88b0c80a9225611744b5fe112bfefb",
+      "textHash": "416b8f24ff53e89cfd88cdb3c89d8636c3bf5c91eedc2b3e90514423b5db8db9"
+    },
+    {
+      "kind": "bank",
+      "template": "soft",
+      "locale": "zh-HK",
+      "removeBranding": true,
+      "sourceHash": "116ff6d3ce47ffbab1ced7d1bae27e334fa42d264f39de2178089941c35c234c",
+      "textHash": "0553e8226f631d7a1c5727332fd977258f170bc005a2a58b574db2c2d7a84a20"
+    },
+    {
+      "kind": "bank",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": false,
+      "sourceHash": "74bb4e7e76c08cf755a9e4131a7b3686cb1ab7c100f4f6a229adcf0a1c9836bc",
+      "textHash": "522f3405ae94f3c16fff5ad5a1328025dc04f99dfc9983de337fe2cf99fe6b32"
+    },
+    {
+      "kind": "bank",
+      "template": "soft",
+      "locale": "en",
+      "removeBranding": true,
+      "sourceHash": "3b48a1dd59db007321cbd93dff33b48ca868733dc0f544ba6f20377e67421331",
+      "textHash": "3227aed3d89a60eb2e4e529a71bd8bc003ae7f258b94749bb177d45270c0839a"
+    }
+  ]
+}

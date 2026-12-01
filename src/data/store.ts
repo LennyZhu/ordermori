@@ -17,8 +17,10 @@ import type { NoticeStage } from '../domain/noticeDiagnostics.ts';
 import { noticeSchemaDiagnostic } from './noticeCompatibility.ts';
 import { buildPaymentLinkConfirmation, validatePaymentLinkMethod, validatePaymentLinkSnapshot } from '../domain/paymentLink.ts';
 import type { PaymentLinkMethod, PaymentLinkSnapshotV2, PaymentLinkBindingInput, StagedPaymentSnapshot } from '../domain/paymentLink.ts';
-import { validatePaymentUrl } from '../domain/paymentLinkUrl.ts';
-import { copyOrderWriteInput, linkError, linkNotAvailable, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
+import { validatePaymentUrl, validateCurrentPaymentUrl } from '../domain/paymentLinkUrl.ts';
+import { buildPaymentMessage } from '../domain/paymentMessage.ts';
+import type { PaymentCopyKind } from '../domain/paymentMessage.ts';
+import { copyOrderWriteInput, linkError, samePaymentLinkSelection, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
 import type { DataDraft, LinkCommitOptions, LinkDraftInput, LinkReviewTarget, OrderWriteInput, PaymentLinkRuntime, StoredOrderDetail } from './paymentLinkData.ts';
 
 type Binding = string | number | null;
@@ -303,6 +305,7 @@ export class OrderStore {
       const selection = await validatePaymentLinkSnapshot(captured.payment, { ...actual, totalMinor: values.total, currency: 'HKD', minorUnitDigits: 2 }, this.linkRuntime.sha256);
       const existing = 'orderId' in scopedTarget ? await this.readOrderPayment(await this.ownedOrder(scopedTarget.orderId)) : null;
       await this.assertLinkMethod(selection, existing);
+      validateCurrentPaymentUrl(selection.paymentUrl);
       const binding: PaymentLinkBindingInput = { ...selection, requestId: actual.requestId, totalMinor: values.total, currency: 'HKD', minorUnitDigits: 2 };
       const proof = await buildPaymentLinkConfirmation(binding, this.linkRuntime.sha256);
       const reviewId = this.linkRuntime.nonce();
@@ -337,7 +340,11 @@ export class OrderStore {
   private async readOrderPayment(order: Order): Promise<StagedPaymentSnapshot | null> {
     const row = await this.db.first<{ kind: string; payload: string }>('SELECT kind,payload FROM order_payment_snapshots WHERE order_id=? AND shop_id=?', [order.id, order.shop_id]);
     if (!row) return null;
-    if (row.kind !== 'payment_link') return JSON.parse(row.payload) as PaymentSnapshot;
+    if (row.kind !== 'payment_link') {
+      const payment = JSON.parse(row.payload) as PaymentSnapshot;
+      if (payment.kind !== row.kind || !isPaymentKind(payment.kind)) throw linkError();
+      return payment;
+    }
     return validatePaymentLinkSnapshot(JSON.parse(row.payload), { shopId: order.shop_id, requestId: order.creation_request_id,
       totalMinor: order.total_cents, currency: 'HKD', minorUnitDigits: 2 }, this.linkRuntime.sha256);
   }
@@ -349,6 +356,7 @@ export class OrderStore {
     if (typeof selection.confirmed !== 'boolean' || (!selection.confirmed && (selection.confirmedAt !== null || selection.confirmation !== null)) || (token && selection.confirmed)) throw linkError();
     const pending = await validatePaymentLinkSnapshot({ ...selection, confirmed: false, confirmedAt: null, confirmation: null }, context, this.linkRuntime.sha256);
     await this.assertLinkMethod(pending, existing);
+    if (pending.paymentUrl && (token || !samePaymentLinkSelection(pending, existing))) validateCurrentPaymentUrl(pending.paymentUrl);
     let saved = pending;
     if (token) {
       const review = [...this.linkReviews.values()].find(r => r.token === token);
@@ -386,12 +394,12 @@ export class OrderStore {
   }
   private async noticeContext(id: string): Promise<NoticeContext> {
     const order = await this.ownedOrder(id);
-    const row = await this.db.first<{ kind: string; payload: string }>('SELECT kind,payload FROM order_payment_snapshots WHERE order_id=? AND shop_id=?', [id, order.shop_id]);
-    if (row?.kind === 'payment_link') throw linkNotAvailable();
-    const payment = row ? JSON.parse(row.payload) as PaymentSnapshot : null;
+    const currency = await this.db.first<{ currency: string }>('SELECT currency FROM orders WHERE id=? AND shop_id=?', [id, order.shop_id]);
+    if (currency?.currency !== 'HKD') throw new DomainError('notice', '付款通知設定不支援。');
+    const payment = await this.readOrderPayment(order);
     const preferences = await this.db.first<{ template: NoticePreferences['template']; locale: 'zh-HK'; output_locale?: NoticePreferences['locale']; include_note: number; note_snapshot: string; revision: number; hide_branding?: number }>('SELECT * FROM notice_preferences WHERE order_id=? AND shop_id=?', [id, order.shop_id]);
     return { ...(this.entitlements.current().unlimited ? { canRemoveBranding: true } : {}), detail: { order, payment, items: await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position', [id, order.shop_id]), history: [], financialState: await this.orderFinancialState(order) },
-      payment: payment ? await this.paymentChoice(payment) : null,
+      payment: payment && payment.kind !== 'payment_link' ? await this.paymentChoice(payment) : null,
       preferences: preferences ? { template: preferences.template, locale: preferences.output_locale ?? preferences.locale, includeNote: !!preferences.include_note, noteSnapshot: preferences.note_snapshot, revision: preferences.revision, ...(preferences.hide_branding === 1 ? { removeBranding: true } : {}) } : defaultNoticePreferences() };
   }
   async getNoticeContext(id: string) {
@@ -399,6 +407,42 @@ export class OrderStore {
       const grant = await this.entitlements.refresh();
       try { const context = await this.noticeContext(id); this.entitlements.assertCurrent(grant); return context; }
       catch (cause) { throw new NoticeStageError('settings-read', cause); }
+    });
+  }
+  // The single formal-request gate. noticeContext validates V2 using trusted
+  // crypto and actual identity/amount; buildNotice adds shared financial rules.
+  private async paymentRequest(id: string) { return buildNotice(await this.noticeContext(id)); }
+  async getPaymentRequest(id: string) {
+    return this.enqueue(async () => {
+      const grant = await this.entitlements.refresh(), document = await this.paymentRequest(id);
+      this.entitlements.assertCurrent(grant); return document;
+    });
+  }
+  async copyPaymentRequest(id: string, kind: PaymentCopyKind, write: (text: string) => Promise<boolean>, active: () => boolean = () => true) {
+    return this.enqueue(async () => {
+      if (kind !== 'message' && kind !== 'link') throw new DomainError('payment_copy', '未能複製付款資料，請重試。');
+      const document = await this.paymentRequest(id);
+      if (document.version !== 2) throw new DomainError('payment_copy', '此訂單沒有可複製的付款連結。');
+      const raw = validatePaymentUrl(document.payment.paymentUrl).original;
+      const text = kind === 'link' ? raw : buildPaymentMessage(document);
+      if (!active()) throw new DomainError('payment_copy', '請返回此頁後再複製付款資料。');
+      // Keep Store's serial gate until native write settles. Later state changes
+      // cannot retract text that has already reached the system clipboard.
+      try { if (await write(text) !== true) throw new Error(); }
+      catch { throw new DomainError('payment_copy', '未能複製付款資料，請重試。'); }
+    });
+  }
+  async handoffNoticeFile(file: NoticeFileRecord, write: () => Promise<void>, active: () => boolean) {
+    file = { ...file };
+    return this.enqueue(async () => {
+      const grant = await this.entitlements.refresh(), document = await this.paymentRequest(file.orderId);
+      const hash = await this.linkRuntime.sha256(noticeSourceKey(document));
+      const registered = await this.db.first(`SELECT id FROM notice_files WHERE id=? AND order_id=? AND shop_id=? AND order_revision=? AND preferences_revision=? AND template=? AND locale=? AND branding=? AND relative_path=? AND width=? AND height=? AND byte_count=? AND sha256=? AND data_hash=? AND created_at=?`,
+        [file.id,file.orderId,file.shopId,file.orderRevision,file.preferencesRevision,file.template,noticeFileLocale(file),noticeFileBranding(file),file.relativePath,file.width,file.height,file.bytes,file.sha256,file.dataHash,file.createdAt]);
+      if (!registered || file.shopId !== document.shopId || file.orderId !== document.orderId || file.dataHash !== hash || file.orderRevision !== document.orderRevision || file.preferencesRevision !== document.preferencesRevision || file.template !== document.template || noticeFileLocale(file) !== document.locale || noticeFileBranding(file) !== document.branding) throw new DomainError('notice_export_stale', '此 PNG 的模板或訂單快照已過時，僅供歷史查看。請返回付款通知產生目前版本。');
+      this.entitlements.assertCurrent(grant);
+      if (!active()) throw new DomainError('notice_export_inactive', '請返回此頁後再匯出圖片。');
+      await write();
     });
   }
   async saveNoticePreferences(id: string, orderRevision: number, expected: number, input: Pick<NoticePreferences, 'template' | 'includeNote'> & { locale?: NoticePreferences['locale']; removeBranding?: boolean; confirmedNote?: string }) {
@@ -446,14 +490,18 @@ export class OrderStore {
     });
   }
   async recordNoticeFile(file: NoticeFileRecord, sourceKey: string, active: () => boolean = () => true) {
+    file = { ...file };
     return this.enqueue(async () => { const grant = await this.entitlements.refresh(); return this.atomic(async () => {
-      const document = buildNotice(await this.noticeContext(file.orderId));
+      const document = await this.paymentRequest(file.orderId);
       if (!active()) throw new DomainError('notice', '已離開頁面或 App 不在前景，未保存此次輸出。');
       if (noticeSourceKey(document) !== sourceKey || file.shopId !== document.shopId || file.orderRevision !== document.orderRevision || file.preferencesRevision !== document.preferencesRevision || file.template !== document.template || noticeFileLocale(file) !== document.locale || noticeFileBranding(file) !== document.branding) throw new DomainError('conflict', '產生期間訂單或通知設定已改變，未保存過期圖片。');
       if (!isNoticeLocale(noticeFileLocale(file)) || !/^[a-f0-9-]{36}$/.test(file.id) || file.relativePath !== `payment-notices/${file.id}.png` || file.width !== 1080 || !Number.isSafeInteger(file.height) || file.height <= 0 || file.width * file.height * 12 > 256 * 1024 * 1024 || !Number.isSafeInteger(file.bytes) || file.bytes <= 0 || !/^[a-f0-9]{64}$/.test(file.sha256) || !/^[a-f0-9]{64}$/.test(file.dataHash) || !Number.isFinite(Date.parse(file.createdAt))) throw new DomainError('notice', '付款通知檔案資料無效。');
+      if (document.version === 2 && file.dataHash !== await this.linkRuntime.sha256(sourceKey)) throw new DomainError('notice', '付款通知檔案資料無效。');
+      if (!active()) throw new DomainError('notice', '已離開頁面或 App 不在前景，未保存此次輸出。');
       await this.db.run(`INSERT INTO notice_files(id,order_id,shop_id,order_revision,preferences_revision,template,relative_path,width,height,byte_count,sha256,data_hash,created_at,locale${file.branding !== undefined ? ",branding" : ""}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?${file.branding !== undefined ? ",?" : ""})`,
         [file.id, file.orderId, file.shopId, file.orderRevision, file.preferencesRevision, file.template, file.relativePath, file.width, file.height, file.bytes, file.sha256, file.dataHash, file.createdAt, noticeFileLocale(file), ...(file.branding !== undefined ? [file.branding] : [])]);
       this.entitlements.assertCurrent(grant);
+      if (!active()) throw new DomainError('notice', '已離開頁面或 App 不在前景，未保存此次輸出。');
     }); });
   }
   async listNoticeFiles(id: string): Promise<NoticeFileRecord[]> {
@@ -536,7 +584,7 @@ export class OrderStore {
     }));
   }
   async saveDraft(requestId: string, editSeq: number, input: OrderInput) {
-    if (input.payment && !isPaymentKind(input.payment.kind)) throw linkNotAvailable();
+    if (input.payment && !isPaymentKind(input.payment.kind)) throw linkError();
     return this.enqueue(async () => {
       const state = await this.state();
       const result = await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1 AND request_id=? AND shop_id=? AND is_active=1 AND edit_seq<=?',

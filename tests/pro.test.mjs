@@ -105,7 +105,7 @@ test('four template/locale combinations enforce branding, preserve customer text
       const ctx=await store.getNoticeContext(id);await store.saveNoticePreferences(id,1,ctx.preferences.revision,{template,locale,includeNote:false,removeBranding:true});const d=buildNotice(await store.getNoticeContext(id));
       assert.equal(d.branding,'');assert.equal(d.totalCents,old.totalCents);assert.equal(d.items[0].name,old.items[0].name);assert.equal(noticeTextBlocks(d).brand,undefined);assert.match(noticeRenderIdentity(d),/:unbranded$/);
       const branded=buildNotice({...await store.getNoticeContext(id),canRemoveBranding:false});assert.equal(branded.branding,'Made with OrderMori');assert.notEqual(noticeSourceKey(branded),noticeSourceKey(d));
-      const file=fileFor(d),mock={listNoticeFiles:async()=>[file],getNoticeContext:async()=>store.getNoticeContext(id)};
+      const file=fileFor(d),mock={listNoticeFiles:async()=>[file],getPaymentRequest:async()=>store.getPaymentRequest(id)};
       await prepareNoticeExport(mock,file,async s=>digest(s),async()=> 'file:///synthetic.png');
       iap.state.evidence={kind:'revoked',proof};await iap.service.refresh();await assert.rejects(prepareNoticeExport(mock,file,async s=>digest(s),async()=> 'file:///synthetic.png'));await own(iap);
     }

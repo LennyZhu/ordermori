@@ -4,6 +4,10 @@ import { DomainError, countChars, editable, financialProtectionMessage } from '.
 import type { FinancialState, Order, OrderDetail } from './model.ts';
 import { hasOptionalPayee, paymentIssues, paymentStatus, snapshotOf } from './payment.ts';
 import type { PaymentAsset, PaymentChoice } from './payment.ts';
+import type { StoredOrderDetail } from '../data/paymentLinkData.ts';
+import type { PaymentLinkSnapshotV2 } from './paymentLink.ts';
+import { paymentLinkBindingSource } from './paymentLink.ts';
+import { validatePaymentUrl, validateCurrentPaymentUrl } from './paymentLinkUrl.ts';
 export { NOTICE_LOCALES, noticeLocaleName } from './noticeCopy.ts';
 export type { NoticeLocale } from './noticeCopy.ts';
 
@@ -12,8 +16,9 @@ export type NoticeTemplate = typeof NOTICE_TEMPLATES[number];
 export const templateName: Record<NoticeTemplate, string> = { editorial: '黑白極簡', soft: '韓系柔和' };
 export interface NoticePreferences { template: NoticeTemplate; includeNote: boolean; noteSnapshot: string; locale: NoticeLocale; revision: number; removeBranding?: boolean }
 export const defaultNoticePreferences = (): NoticePreferences => ({ template: 'editorial', includeNote: false, noteSnapshot: '', locale: 'zh-HK', revision: 0 });
-export interface NoticeContext { detail: OrderDetail; payment: PaymentChoice | null; preferences: NoticePreferences; canRemoveBranding?: boolean }
-export interface NoticeDocument {
+export interface NoticeContext { detail: StoredOrderDetail; payment: PaymentChoice | null; preferences: NoticePreferences; canRemoveBranding?: boolean }
+interface LegacyNoticeContext extends NoticeContext { detail: OrderDetail }
+export interface NoticeDocumentV1 {
   version: 1; orderId: string; shopId: string; orderRevision: number; preferencesRevision: number;
   template: NoticeTemplate; locale: NoticeLocale; number: string; createdAt: string; shopName: string; shopDescription: string; buyer: string;
   items: { id: string; position: number; name: string; quantity: number; unitCents: number; lineCents: number }[];
@@ -24,6 +29,10 @@ export interface NoticeDocument {
   // never a stored preference alone, may remove it from new documents.
   branding: '' | 'Made with OrderMori';
 }
+export interface NoticeDocumentV2 extends Omit<NoticeDocumentV1, 'version' | 'payment' | 'qr'> {
+  version: 2; requestId: string; currency: 'HKD'; minorUnitDigits: 2; payment: PaymentLinkSnapshotV2; qr: null;
+}
+export type NoticeDocument = NoticeDocumentV1 | NoticeDocumentV2;
 export interface NoticeFileRecord {
   id: string; orderId: string; shopId: string; orderRevision: number; preferencesRevision: number;
   template: NoticeTemplate; locale?: NoticeLocale; branding?: '' | 'Made with OrderMori'; relativePath: string; width: number; height: number; bytes: number; sha256: string; dataHash: string; createdAt: string;
@@ -40,7 +49,18 @@ export function noticeProblems(context: NoticeContext): string[] {
   const state = noticeStateReason(detail.order, detail.financialState); if (state) problems.push(state);
   if (!detail.order.shop_name_snapshot.trim()) problems.push('訂單尚未保存店舖名稱快照，請明確補齊後再產生。');
   if (context.preferences.includeNote && context.preferences.noteSnapshot !== detail.order.note) problems.push('訂單備註已改變，請重新確認客戶可見備註，或取消包含備註。');
-  if (!detail.payment || !payment) problems.push('此訂單沒有收款快照，請修改訂單並明確選擇已確認的收款方式。');
+  if (detail.payment?.kind === 'payment_link') {
+    const p = detail.payment, proof = p.confirmation, o = detail.order;
+    try {
+      paymentLinkBindingSource({ ...p, requestId: o.creation_request_id, totalMinor: o.total_cents, currency: 'HKD', minorUnitDigits: 2 });
+      if (p.version !== 2 || p.shopId !== o.shop_id || p.qrAssetId !== null || !p.confirmed || !Number.isFinite(Date.parse(p.confirmedAt ?? '')) ||
+        !proof || proof.version !== 1 || proof.requestId !== o.creation_request_id || proof.totalMinor !== o.total_cents || proof.currency !== 'HKD' || proof.minorUnitDigits !== 2 || !/^[a-f0-9]{64}$/.test(proof.sourceHash)) throw new Error();
+    } catch { problems.push('付款連結尚未完成有效的本單確認，請修改訂單並重新核對。'); }
+    try { validateCurrentPaymentUrl(p.paymentUrl); }
+    catch (cause) {
+      if (cause instanceof DomainError && cause.code === 'url_domain') problems.push('此付款連結不符合目前的網域格式要求。');
+    }
+  } else if (!detail.payment || !payment) problems.push('此訂單沒有收款快照，請修改訂單並明確選擇已確認的收款方式。');
   else if (paymentStatus(payment.snapshot.kind, payment.snapshot, payment.qrState) !== 'ready') {
     problems.push(...paymentIssues(payment.snapshot.kind, payment.snapshot, payment.qrState));
   }
@@ -48,6 +68,10 @@ export function noticeProblems(context: NoticeContext): string[] {
   return problems;
 }
 export function buildNotice(context: NoticeContext): NoticeDocument {
+  return isLegacyNoticeContext(context) ? buildLegacyNotice(context) : buildLinkNotice(context);
+}
+function isLegacyNoticeContext(context: NoticeContext): context is LegacyNoticeContext { return context.detail.payment?.kind !== 'payment_link'; }
+function buildLegacyNotice(context: LegacyNoticeContext): NoticeDocumentV1 {
   const problems = noticeProblems(context); if (problems.length) throw new DomainError('notice', problems.join('\n'));
   const { detail, preferences, payment } = context; const o = detail.order;
   if (!payment || !detail.payment || payment.snapshot.shopId !== o.shop_id || JSON.stringify(snapshotOf(detail.payment)) !== JSON.stringify(snapshotOf(payment.snapshot))) throw new DomainError('notice', '收款快照不一致，請重新開啟。');
@@ -71,6 +95,32 @@ export function buildNotice(context: NoticeContext): NoticeDocument {
     subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents,
     shipping: o.shipping_method, shippingText: noticeShippingText(preferences.locale, o.shipping_method),
     customerNote: preferences.includeNote ? preferences.noteSnapshot : '', payment: snapshotOf(detail.payment), qr: payment.asset ? { ...payment.asset } : null, branding: preferences.removeBranding && context.canRemoveBranding ? '' : 'Made with OrderMori',
+  };
+}
+// Pure document construction is not authorization. Every output must re-enter
+// Store, which verifies V2 with trusted SHA-256 against actual persisted rows.
+function buildLinkNotice(context: NoticeContext): NoticeDocumentV2 {
+  const problems = noticeProblems(context); if (problems.length) throw new DomainError('notice', problems.join('\n'));
+  const { detail, preferences } = context, o = detail.order, payment = detail.payment;
+  if (payment?.kind !== 'payment_link') throw new DomainError('notice', '收款快照不一致，請重新開啟。');
+  if (!NOTICE_TEMPLATES.includes(preferences.template) || !isNoticeLocale(preferences.locale) || typeof preferences.includeNote !== 'boolean') throw new DomainError('notice', '付款通知設定不支援。');
+  const items = [...detail.items].sort((a, b) => a.position - b.position);
+  const cents = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  if (!items.length || items.length > 20 || !o.buyer_identifier.trim() || !Number.isFinite(Date.parse(o.created_at)) ||
+    items.some((i, n) => i.order_id !== o.id || i.shop_id !== o.shop_id || i.position !== n || !i.name_snapshot.trim() || countChars(i.name_snapshot) > 120 ||
+      !Number.isInteger(i.quantity) || i.quantity < 1 || i.quantity > 999 || !cents(i.unit_price_cents) || !cents(i.line_total_cents) || i.line_total_cents !== i.unit_price_cents * i.quantity) ||
+    ![o.subtotal_cents, o.discount_cents, o.shipping_cents, o.total_cents].every(cents) || o.total_cents <= 0 || o.discount_cents > o.subtotal_cents ||
+    items.reduce((sum, i) => sum + i.line_total_cents, 0) !== o.subtotal_cents || o.total_cents !== o.subtotal_cents - o.discount_cents + o.shipping_cents ||
+    !['included', 'sf_collect', 'pickup', 'custom'].includes(o.shipping_method) || (o.shipping_method !== 'custom' && o.shipping_cents !== 0)) throw new DomainError('notice', '已保存的商品或金額資料不一致，已停止輸出；不會重新計價或裁切內容。');
+  return {
+    version: 2, orderId: o.id, shopId: o.shop_id, requestId: o.creation_request_id, orderRevision: o.revision, preferencesRevision: preferences.revision,
+    currency: 'HKD', minorUnitDigits: 2, template: preferences.template, locale: preferences.locale, number: o.order_number, createdAt: o.created_at,
+    shopName: o.shop_name_snapshot, shopDescription: o.shop_description_snapshot, buyer: o.buyer_identifier,
+    items: items.map(i => ({ id: i.id, position: i.position, name: i.name_snapshot, quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
+    subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents,
+    shipping: o.shipping_method, shippingText: noticeShippingText(preferences.locale, o.shipping_method), customerNote: preferences.includeNote ? preferences.noteSnapshot : '',
+    payment: { ...payment, confirmation: payment.confirmation && { ...payment.confirmation } }, qr: null,
+    branding: preferences.removeBranding && context.canRemoveBranding ? '' : 'Made with OrderMori',
   };
 }
 // Missing locale is accepted only for pre-v8 in-memory file records. SQLite v8
@@ -97,7 +147,7 @@ export function noticeTextBlocks(d: NoticeDocument): Record<string, string> {
     shippingLabel: c.shippingLabel, shipping: d.shippingText,
     itemLabel: c.itemLabel, quantityLabel: c.quantityLabel, unitLabel: c.unitLabel, lineLabel: c.lineLabel,
     subtotalLabel: c.subtotalLabel, subtotal: noticeMoney(d.subtotalCents), totalLabel: c.totalLabel, total: noticeMoney(d.totalCents),
-    paymentTitle: ({ fps: c.fpsTitle, payme: c.paymeTitle, bank: c.bankTitle, alipayhk: c.alipayhkTitle, wechat_pay_hk: c.wechatPayHkTitle })[d.payment.kind],
+    paymentTitle: d.payment.kind === 'payment_link' ? c.linkTitle : ({ fps: c.fpsTitle, payme: c.paymeTitle, bank: c.bankTitle, alipayhk: c.alipayhkTitle, wechat_pay_hk: c.wechatPayHkTitle })[d.payment.kind],
     reminder: c.reminder,
     legal: c.legal, brand: d.branding,
   };
@@ -110,7 +160,12 @@ export function noticeTextBlocks(d: NoticeDocument): Record<string, string> {
     blocks[`item-${n}-quantity`] = String(item.quantity); blocks[`item-${n}-unit`] = noticeMoney(item.unitCents); blocks[`item-${n}-line`] = noticeMoney(item.lineCents);
   }
   if (d.customerNote) { blocks.noteLabel = c.noteLabel; blocks.note = d.customerNote; }
-  if (d.payment.kind === 'fps' && d.payment.fpsValue) {
+  if (d.payment.kind === 'payment_link') {
+    blocks.serviceLabel = c.linkService; blocks.service = d.payment.serviceName;
+    blocks.domainLabel = c.linkDomain; blocks.domain = validatePaymentUrl(d.payment.paymentUrl).displayHost;
+    blocks.linkInstruction = c.linkInstruction; blocks.linkCheck = c.linkCheck;
+    if (d.payment.accountName.trim()) { blocks.payeeLabel = c.qrPayeeLabel; blocks.payee = d.payment.accountName; }
+  } else if (d.payment.kind === 'fps' && d.payment.fpsValue) {
     blocks.paymentLabel = { id: c.fpsId, phone: c.fpsPhone, email: c.fpsEmail }[d.payment.fpsType]; blocks.paymentValue = d.payment.fpsValue;
   } else if (d.payment.kind === 'bank') {
     blocks.bankLabel = c.bankLabel; blocks.bank = d.payment.bankName; blocks.payeeLabel = c.payeeLabel; blocks.payee = d.payment.accountName; blocks.accountLabel = c.accountLabel; blocks.account = d.payment.accountNumber;

@@ -1,7 +1,14 @@
 import { evaluate, toInput } from '../domain/model.ts';
 import type { OrderInput } from '../domain/model.ts';
 import type { DataDraft, LinkDraftInput, OrderWriteInput, StoredOrderDetail } from '../data/paymentLinkData.ts';
-import type { PaymentLinkSnapshotV2 } from '../domain/paymentLink.ts';
+import type { PaymentLinkSnapshotV2, StagedPaymentSnapshot } from '../domain/paymentLink.ts';
+import { samePaymentLinkSelection } from '../data/paymentLinkData.ts';
+import { validateCurrentPaymentUrl } from '../domain/paymentLinkUrl.ts';
+
+export function validateEditorPaymentLink(input: OrderWriteInput, stored: StagedPaymentSnapshot | null = null) {
+  const payment = input.payment;
+  if (payment?.kind === 'payment_link' && payment.paymentUrl && !samePaymentLinkSelection(payment, stored)) validateCurrentPaymentUrl(payment.paymentUrl);
+}
 
 export function pendingLink(payment: PaymentLinkSnapshotV2): PaymentLinkSnapshotV2 {
   return { ...payment, confirmed: false, confirmedAt: null, confirmation: null };

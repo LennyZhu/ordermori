@@ -38,10 +38,9 @@ export async function inspectNoticePng(uri: string, regions?: NoticeInkRegion[])
   return { ...dimensions, bytes: file.size, sha256: await file.digest('SHA-256') };
 }
 export async function persistNoticePng(store: OrderStore, document: NoticeDocument, tempUri: string, active: () => boolean = () => true): Promise<NoticeFileRecord> {
-  const sourceKey = noticeSourceKey(document); const current = await store.getNoticeContext(document.orderId);
+  const sourceKey = noticeSourceKey(document); const current = await store.getPaymentRequest(document.orderId);
   // Recheck status and sources before copying. Store checks again in its final transaction.
-  const { buildNotice } = await import('../domain/notice');
-  if (noticeSourceKey(buildNotice(current)) !== sourceKey) throw new DomainError('conflict', '訂單或通知設定已更新，請重新產生預覽。');
+  if (noticeSourceKey(current) !== sourceKey) throw new DomainError('conflict', '訂單或通知設定已更新，請重新產生預覽。');
   if (!active()) throw new DomainError('notice', '已離開頁面，未保存此次輸出。');
   const original = await inspectNoticePng(tempUri);
   if (original.width !== 1080) throw new DomainError('png', 'PNG 寬度並非 1080 px，未保存。');

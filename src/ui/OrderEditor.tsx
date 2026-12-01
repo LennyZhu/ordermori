@@ -12,8 +12,9 @@ import { DomainError, SHIPPING, blankInput, countChars, editable, errorMessage, 
 import type { FormItem, Shipping } from '../domain/model';
 import type { OrderWriteInput } from '../data/paymentLinkData';
 import { isLinkDraftInput } from '../data/paymentLinkData';
-import { validatePaymentUrl } from '../domain/paymentLinkUrl';
-import { changeEditorPayment, draftFromEditor, editorFromDraft, editorFromOrder, evaluateEditor } from './paymentLinkEditor';
+import { validatePaymentUrl, validateCurrentPaymentUrl } from '../domain/paymentLinkUrl';
+import type { StagedPaymentSnapshot } from '../domain/paymentLink';
+import { changeEditorPayment, draftFromEditor, editorFromDraft, editorFromOrder, evaluateEditor, validateEditorPaymentLink } from './paymentLinkEditor';
 import { PaymentLinkReviewController } from './paymentLinkReview';
 import { PaymentLinkReviewModal } from './PaymentLinkReviewModal';
 import { Button, ErrorNotice, Loading, color, s, shippingText } from './common';
@@ -41,6 +42,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   const isNew = !orderId;
   const [form, setForm] = useState<OrderWriteInput | null>(null);
   const current = useRef<OrderWriteInput | null>(null);
+  const storedPayment = useRef<StagedPaymentSnapshot | null>(null);
   const review = useMemo(() => new PaymentLinkReviewController(store), [store]);
   const reviewState = useSyncExternalStore(review.subscribe, review.getSnapshot);
   const reviewAttempt = useRef(0), preparing = useRef(false);
@@ -103,11 +105,12 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         const detail = await store.getStoredOrder(orderId);
         if (detail.financialState === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
         if (!editable(detail.order, detail.financialState)) throw new DomainError('locked', '此訂單金額及對外資料已鎖定，請返回詳情。');
-        if (active) { revision.current = detail.order.revision; current.current = editorFromOrder(detail); setForm(current.current); setError(''); }
+        if (active) { revision.current = detail.order.revision; storedPayment.current = detail.payment; current.current = editorFromOrder(detail); setForm(current.current); setError(''); }
       } else {
         const draft = await store.openDataDraft();
         if (active) {
           request.current = draft.requestId; sequence.current = draft.editSeq;
+          storedPayment.current = null;
           current.current = editorFromDraft(draft.input); setForm(current.current); setDraftStatus('草稿已儲存在此 iPhone'); setError('');
         }
       }
@@ -193,7 +196,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         { text: tr('儲存未確認訂單'), onPress: () => { void save(true); } },
       ]); return;
     }
-    try { evaluateEditor(value); if (value.payment?.kind === 'payment_link' && value.payment.paymentUrl) validatePaymentUrl(value.payment.paymentUrl); }
+    try { evaluateEditor(value); validateEditorPaymentLink(value, storedPayment.current); }
     catch (cause) {
       if (cause instanceof DomainError) {
         const issues = cause.code.startsWith('url_') ? { paymentUrl: cause.message } : cause.fields;
@@ -228,7 +231,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   try { total = evaluateEditor(form, false).total; } catch { /* Incomplete or invalid input is shown as a pending total. */ }
   const link = form.payment?.kind === 'payment_link' ? form.payment : null;
   let linkHost = '', linkError = '';
-  try { if (link?.paymentUrl) linkHost = validatePaymentUrl(link.paymentUrl).displayHost; } catch (cause) { linkError = errorMessage(cause); }
+  try { if (link?.paymentUrl) { linkHost = validatePaymentUrl(link.paymentUrl).displayHost; validateCurrentPaymentUrl(link.paymentUrl); } } catch (cause) { linkError = errorMessage(cause); }
   const linkConfirmed = !!link?.confirmed || reviewState.phase === 'confirmed';
   const itemChange = (id: string, key: 'name' | 'price' | 'quantity', value: string) => change({ ...form, items: form.items.map((item) => item.id === id ? { ...item, [key]: value } : item) }, `item.${id}.${key}`);
   function switchShipping(shipping: Shipping) {
@@ -337,11 +340,10 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
             editable={!busy} multiline keyboardType="url" autoCapitalize="none" autoCorrect={false} spellCheck={false} autoComplete="off" textContentType="none" smartInsertDelete={false}
             onFocus={() => revealInput('paymentUrl')} onBlur={() => releaseInput('paymentUrl')}
             onChangeText={paymentUrl => change({ ...form, payment: { ...link, paymentUrl } }, 'paymentUrl')} error={linkError ? trMessage(linkError) : undefined} />
-          {!!linkHost && <><Text style={e.caption}>{tr('實際主機')}</Text><Text style={e.body}>{linkHost}</Text></>}
-          <Text accessibilityLiveRegion="polite" style={[e.caption, linkConfirmed && { color: color.green }]}>{!link.paymentUrl ? tr('尚未填寫本單連結') : linkError ? tr('連結格式不符合要求') : linkConfirmed ? tr('本單已確認') : reviewState.phase === 'expired' ? tr('本次核對已失效') : reviewState.phase === 'changed' ? tr('付款資料已變更，請重新核對') : tr('格式符合要求，尚未確認')}</Text>
+          {!!linkHost && <><Text style={e.caption}>{tr('付款網域')}</Text><Text style={e.body}>{linkHost}</Text></>}
+          <Text accessibilityLiveRegion="polite" style={[e.caption, linkConfirmed && !linkError && { color: color.green }]}>{!link.paymentUrl ? tr('尚未填寫本單連結') : linkError ? tr('連結格式不符合要求') : linkConfirmed ? tr('本單已確認') : reviewState.phase === 'expired' ? tr('本次核對已失效') : reviewState.phase === 'changed' ? tr('付款資料已變更，請重新核對') : tr('格式符合要求，尚未確認')}</Text>
           {reviewState.phase === 'error' && <Text accessibilityRole="alert" style={e.error}>{tr('未能完成本次核對，請重新核對。')}</Text>}
           <Text style={e.caption}>{tr('可儲存空連結或尚未確認的普通訂單；未完成資料不能用於正式付款請求。')}</Text>
-          <Text style={e.caption}>{tr('店舖確認不代表本單確認。App 不驗證支付服務、連結金額、有效期或真實到帳。')}</Text>
           <ActionButton title={tr('核對付款資料')} secondary busy={preparingReview || reviewState.phase === 'preparing'} disabled={busy || !linkHost || !!linkError || linkConfirmed} onPress={prepareReview} />
         </>}
       </View>

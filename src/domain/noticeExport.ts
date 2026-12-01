@@ -1,10 +1,10 @@
 import { DomainError } from './model.ts';
-import { buildNotice, noticeSourceKey, noticeFileLocale, noticeFileBranding } from './notice.ts';
-import type { NoticeContext, NoticeDocument, NoticeFileRecord } from './notice.ts';
+import { noticeSourceKey, noticeFileLocale, noticeFileBranding } from './notice.ts';
+import type { NoticeDocument, NoticeFileRecord } from './notice.ts';
 
 export type NoticeExportKind = 'share' | 'photos';
 export interface NoticeExportStore {
-  getNoticeContext(id: string): Promise<NoticeContext>;
+  getPaymentRequest(id: string): Promise<NoticeDocument>;
   listNoticeFiles(id: string): Promise<NoticeFileRecord[]>;
 }
 const fileKey = (f: NoticeFileRecord) => JSON.stringify([f.id, f.orderId, f.shopId, f.orderRevision, f.preferencesRevision, f.template, noticeFileLocale(f), noticeFileBranding(f), f.relativePath, f.width, f.height, f.bytes, f.sha256, f.dataHash, f.createdAt]);
@@ -20,13 +20,13 @@ export async function prepareNoticeExport(store: NoticeExportStore, requested: N
   digest: (text: string) => Promise<string>, verify: (file: NoticeFileRecord) => Promise<string>) {
   const registered = (await store.listNoticeFiles(requested.orderId)).find((f) => f.id === requested.id);
   if (!registered || fileKey(registered) !== fileKey(requested)) throw new DomainError('notice_export_file', '此 PNG 不再屬於目前訂單的本機記錄，未匯出。');
-  const document = buildNotice(await store.getNoticeContext(registered.orderId));
+  const document = await store.getPaymentRequest(registered.orderId);
   const source = noticeSourceKey(document);
   assertNoticeExportCurrent(document, registered, await digest(source));
   const uri = await verify(registered);
   if (!uri.startsWith('file://') || !uri.toLowerCase().endsWith('.png')) throw new DomainError('notice_export_file', '只可匯出已核對的本機 PNG 檔案。');
   const stillRegistered = (await store.listNoticeFiles(registered.orderId)).find((f) => f.id === registered.id);
-  const latest = buildNotice(await store.getNoticeContext(registered.orderId));
+  const latest = await store.getPaymentRequest(registered.orderId);
   if (noticeSourceKey(latest) !== source || !stillRegistered || fileKey(stillRegistered) !== fileKey(registered)) {
     throw new DomainError('notice_export_stale', '核對期間訂單或圖片已改變，請重新開啟付款通知。');
   }
