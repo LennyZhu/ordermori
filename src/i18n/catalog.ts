@@ -1,5 +1,13 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  { id: 'paymentLinkStructure', zh: '付款連結資料結構不支援或不一致。', en: 'Payment link data has an unsupported or inconsistent structure.' },
+  { id: 'paymentLinkDigest', zh: '付款連結一致性檢查未能完成。', en: 'The payment link consistency check could not be completed.' },
+  { id: 'paymentUrlTooLong', zh: '付款連結最多 8,192 個 UTF-8 位元組；未截斷內容。', en: 'Payment links are limited to 8,192 UTF-8 bytes. The text was not truncated.' },
+  { id: 'paymentUrlCharacters', zh: '付款連結不能包含空白、控制字元、方向控制字元或反斜線。', en: 'Payment links cannot contain whitespace, control characters, directional controls or backslashes.' },
+  { id: 'paymentUrlScheme', zh: '請提供完整的 HTTPS 付款連結。', en: 'Provide a complete HTTPS payment link.' },
+  { id: 'paymentUrlAuthority', zh: '付款連結的主機或連接埠格式不支援，請核對原始連結。', en: 'The payment link has an unsupported host or port format. Check the original link.' },
+  { id: 'paymentUrlCredentials', zh: '付款連結不能包含使用者名稱或密碼。', en: 'Payment links cannot contain a username or password.' },
+  { id: 'paymentUrlFormat', zh: '付款連結格式不完整，請核對原始連結。', en: 'The payment link format is incomplete. Check the original link.' },
   { id: 'backupFinancialLock', zh: '備份訂單的付款紀錄與永久財務鎖不一致，未還原。', en: 'The backup has inconsistent payment history and permanent financial locks. No data was restored.' },
   { id: 'orderFinancialProtection', zh: '訂單付款紀錄與永久財務鎖不一致，只可查看資料。', en: 'The payment history conflicts with the permanent financial lock. This order is read-only.' },
   { id: 'paymentAlipayHk', zh: 'AlipayHK 支付寶香港', en: 'AlipayHK' },

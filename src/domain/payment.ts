@@ -2,9 +2,10 @@ import { DomainError, countChars } from './model.ts';
 
 export const PAYMENT_KINDS = ['fps', 'payme', 'alipayhk', 'wechat_pay_hk', 'bank'] as const;
 export type PaymentKind = typeof PAYMENT_KINDS[number];
-export type QrPaymentKind = Exclude<PaymentKind, 'bank'>;
+export const QR_PAYMENT_KINDS = ['fps', 'payme', 'alipayhk', 'wechat_pay_hk'] as const;
+export type QrPaymentKind = typeof QR_PAYMENT_KINDS[number];
 export const hasOptionalPayee = (kind: PaymentKind): boolean => kind === 'alipayhk' || kind === 'wechat_pay_hk';
-export const isQrPaymentKind = (value: unknown): value is QrPaymentKind => isPaymentKind(value) && value !== 'bank';
+export const isQrPaymentKind = (value: unknown): value is QrPaymentKind => QR_PAYMENT_KINDS.some(kind => kind === value);
 export type QrState = 'none' | 'available' | 'missing' | 'invalid';
 export type PaymentState = 'not_configured' | 'incomplete' | 'ready';
 export interface PaymentInput {
@@ -16,6 +17,7 @@ export interface PaymentSnapshot extends PaymentInput {
   version: 1; methodId: string; shopId: string; kind: PaymentKind; revision: number;
   confirmedAt: string | null;
 }
+export type PaymentSnapshotV1 = PaymentSnapshot;
 export interface PaymentMethod extends PaymentSnapshot {
   updatedAt: string; qrState: QrState; status: PaymentState;
 }
