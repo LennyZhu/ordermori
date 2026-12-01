@@ -1,6 +1,6 @@
 import { tr, trMessage } from "../i18n";
 import { useLanguage } from "../i18n/react";
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ComponentRef } from 'react';
 import { Alert, AppState, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,8 +8,14 @@ import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { randomUUID } from 'expo-crypto';
 import { useApp } from '../AppProvider';
-import { DomainError, SHIPPING, blankInput, countChars, editable, errorMessage, evaluate, financialProtectionMessage, money, toInput } from '../domain/model';
-import type { FormItem, OrderInput, Shipping } from '../domain/model';
+import { DomainError, SHIPPING, blankInput, countChars, editable, errorMessage, evaluate, financialProtectionMessage, money } from '../domain/model';
+import type { FormItem, Shipping } from '../domain/model';
+import type { OrderWriteInput } from '../data/paymentLinkData';
+import { isLinkDraftInput } from '../data/paymentLinkData';
+import { validatePaymentUrl } from '../domain/paymentLinkUrl';
+import { changeEditorPayment, draftFromEditor, editorFromDraft, editorFromOrder, evaluateEditor } from './paymentLinkEditor';
+import { PaymentLinkReviewController } from './paymentLinkReview';
+import { PaymentLinkReviewModal } from './PaymentLinkReviewModal';
 import { Button, ErrorNotice, Loading, color, s, shippingText } from './common';
 import { ActionButton, CompactField, SectionHeading, TextAction, e } from './editorial';
 import { visibleInputScrollOffset } from './focusScroll';
@@ -33,8 +39,12 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   // cannot fit at their minimum widths after this small width redistribution.
   const itemFieldsExpanded = expandedFields || width - insets.left - insets.right - 64 < 326 + Math.max(0, Math.ceil(30 * fontScale) - 32);
   const isNew = !orderId;
-  const [form, setForm] = useState<OrderInput | null>(null);
-  const current = useRef<OrderInput | null>(null);
+  const [form, setForm] = useState<OrderWriteInput | null>(null);
+  const current = useRef<OrderWriteInput | null>(null);
+  const review = useMemo(() => new PaymentLinkReviewController(store), [store]);
+  const reviewState = useSyncExternalStore(review.subscribe, review.getSnapshot);
+  const reviewAttempt = useRef(0), preparing = useRef(false);
+  const [preparingReview, setPreparingReview] = useState(false);
   const request = useRef(''); const sequence = useRef(0); const revision = useRef(0);
   const closed = useRef(false); const alive = useRef(true); const saving = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -76,40 +86,51 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
     });
   }, []);
   const clearTimer = useCallback(() => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } }, []);
-  const persist = useCallback(async (value: OrderInput, seq: number) => {
-    if (!isNew || closed.current || !request.current) return;
+  const persist = useCallback(async (value: OrderWriteInput, seq: number) => {
+    if (!isNew) return true;
+    if (closed.current || !request.current) return false;
     try {
-      const written = await store.saveDraft(request.current, seq, value);
+      const draft = draftFromEditor(value);
+      const written = isLinkDraftInput(draft) ? await store.savePaymentLinkDraft(request.current, seq, draft) : await store.saveDraft(request.current, seq, draft);
       if (alive.current && seq === sequence.current) { setDraftError(''); setDraftStatus(written ? '草稿已儲存在此 iPhone' : '草稿已關閉'); }
-    } catch (cause) { if (alive.current) setDraftError('草稿未能儲存。' + errorMessage(cause)); }
+      return written;
+    } catch (cause) { if (alive.current) setDraftError('草稿未能儲存。' + errorMessage(cause)); return false; }
   }, [store, isNew]);
   useEffect(() => {
     alive.current = true; let active = true;
     (async () => {
       if (orderId) {
-        const detail = await store.getOrder(orderId);
+        const detail = await store.getStoredOrder(orderId);
         if (detail.financialState === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
         if (!editable(detail.order, detail.financialState)) throw new DomainError('locked', '此訂單金額及對外資料已鎖定，請返回詳情。');
-        if (active) { revision.current = detail.order.revision; current.current = toInput(detail); setForm(current.current); setError(''); }
+        if (active) { revision.current = detail.order.revision; current.current = editorFromOrder(detail); setForm(current.current); setError(''); }
       } else {
-        const draft = await store.openDraft();
+        const draft = await store.openDataDraft();
         if (active) {
           request.current = draft.requestId; sequence.current = draft.editSeq;
-          current.current = draft.input; setForm(draft.input); setDraftStatus('草稿已儲存在此 iPhone'); setError('');
+          current.current = editorFromDraft(draft.input); setForm(current.current); setDraftStatus('草稿已儲存在此 iPhone'); setError('');
         }
       }
     })().catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; alive.current = false; };
   }, [store, orderId, retry]);
   useFocusEffect(useCallback(() => () => {
+    reviewAttempt.current++; review.invalidate('idle');
     clearTimer(); if (current.current) void persist(current.current, sequence.current);
-  }, [clearTimer, persist]));
+  }, [clearTimer, persist, review]));
+  useEffect(() => {
+    const interval = setInterval(() => review.tick(), 1000);
+    return () => { clearInterval(interval); review.invalidate('idle'); };
+  }, [review]);
+  useEffect(() => {
+    reviewAttempt.current++; review.invalidate('idle');
+  }, [orderId, review]);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') { clearTimer(); if (current.current) void persist(current.current, sequence.current); }
+      if (state !== 'active') { reviewAttempt.current++; review.invalidate('idle'); clearTimer(); if (current.current) void persist(current.current, sequence.current); }
     });
     return () => subscription.remove();
-  }, [persist, clearTimer]);
+  }, [persist, clearTimer, review]);
   useEffect(() => {
     const show = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => {
       keyboardActive.current = true; keyboardClosing.current = false; setKeyboardVisible(true);
@@ -121,7 +142,10 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
     const frameChanged = Platform.OS === 'ios' ? Keyboard.addListener('keyboardDidChangeFrame', () => ensureFocusedInputVisible()) : null;
     return () => { show.remove(); hide.remove(); shown.remove(); frameChanged?.remove(); };
   }, [ensureFocusedInputVisible]);
-  function change(value: OrderInput, field?: string) {
+  function change(value: OrderWriteInput, field?: string) {
+    if (saving.current || closed.current) return;
+    reviewAttempt.current++; review.invalidate();
+    if (current.current) value = changeEditorPayment(current.current, value);
     current.current = value; setForm(value); setError('');
     if (field) setFields((old) => { const next = { ...old }; delete next[field]; return next; });
     if (isNew) {
@@ -132,10 +156,10 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   }
   function addProduct(product: CatalogProduct) {
     if (!current.current || saving.current || closed.current) return;
-    change(appendCatalogProduct(current.current,product,randomUUID()),'items');
+    change({ ...appendCatalogProduct({ ...current.current, payment: undefined },product,randomUUID()), payment: current.current.payment },'items');
   }
   function focusError(key: string) {
-    const section = key === 'buyer' ? 'buyer' : key.startsWith('item.') || key === 'items' ? 'items' : key === 'note' ? 'note' : 'shipping';
+    const section = key === 'buyer' ? 'buyer' : key.startsWith('item.') || key === 'items' ? 'items' : key === 'note' ? 'note' : key === 'paymentUrl' ? 'payment' : 'shipping';
     const itemId = key.split('.')[1];
     const y = (sectionPositions.current[section] ?? 0) + (section === 'items' ? (itemPositions.current[itemId] ?? 0) + 40 : 0);
     scroll.current?.scrollTo({ y: Math.max(0, y - 16), animated: true });
@@ -148,27 +172,49 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   function releaseInput(key: string) {
     if (focusedInput.current === key) { focusedInput.current = null; visibilityRequest.current += 1; }
   }
-  async function save() {
-    if (!current.current || saving.current) return;
+  async function prepareReview() {
+    if (!current.current || saving.current || preparing.current) return;
+    preparing.current = true; setPreparingReview(true); setError(''); Keyboard.dismiss();
+    const value = current.current, attempt = ++reviewAttempt.current;
+    clearTimer();
+    try {
+      if (!await persist(value, sequence.current)) return;
+      if (!alive.current || closed.current || attempt !== reviewAttempt.current || current.current !== value) return;
+      await review.prepare(orderId ? { orderId, revision: revision.current } : { requestId: request.current }, value);
+    } finally { preparing.current = false; if (alive.current) setPreparingReview(false); }
+  }
+  async function save(allowExpiredPending = false) {
+    if (!current.current || saving.current || preparing.current || review.getSnapshot().phase === 'preparing' || review.getSnapshot().phase === 'confirming') return;
     const value = current.current;
-    try { evaluate(value); }
+    const options = review.commitOptions(value);
+    if (review.getSnapshot().phase === 'expired' && !allowExpiredPending) {
+      Alert.alert(tr('本次核對已失效'), tr('請重新核對，或明確儲存為尚未確認的普通訂單。'), [
+        { text: tr('取消'), style: 'cancel' }, { text: tr('核對付款資料'), onPress: () => { void prepareReview(); } },
+        { text: tr('儲存未確認訂單'), onPress: () => { void save(true); } },
+      ]); return;
+    }
+    try { evaluateEditor(value); if (value.payment?.kind === 'payment_link' && value.payment.paymentUrl) validatePaymentUrl(value.payment.paymentUrl); }
     catch (cause) {
-      if (cause instanceof DomainError) { setFields(cause.fields); const first = Object.keys(cause.fields)[0]; if (first) focusError(first); }
+      if (cause instanceof DomainError) {
+        const issues = cause.code.startsWith('url_') ? { paymentUrl: cause.message } : cause.fields;
+        setFields(issues); const first = Object.keys(issues)[0]; if (first) focusError(first);
+      }
       setError(errorMessage(cause)); return;
     }
     saving.current = true; closed.current = true; clearTimer(); setBusy(true); setError(''); Keyboard.dismiss();
     try {
-      const id = orderId ?? await store.createOrder(request.current, value);
-      if (orderId) await store.updateOrder(orderId, revision.current, value);
+      const id = orderId ?? await store.createOrder(request.current, value, options);
+      if (orderId) await store.updateOrder(orderId, revision.current, value, options);
       router.replace({ pathname: '/order/[id]', params: { id } });
     } catch (cause) {
-      closed.current = false; setError(errorMessage(cause));
+      closed.current = false; review.invalidate('error'); setError(errorMessage(cause));
       void persist(value, sequence.current);
     } finally { saving.current = false; if (alive.current) setBusy(false); }
   }
   function discard() {
     Alert.alert(tr("捨棄這份草稿？"), tr("尚未建立正式訂單，不會消耗或退還任何額度。"), [{ text: tr("保留草稿"), style: 'cancel' }, {
       text: tr("捨棄草稿"), style: 'destructive', onPress: () => {
+        reviewAttempt.current++; review.invalidate('idle');
         closed.current = true; clearTimer(); setBusy(true);
         store.discardDraft(request.current).then(() => { if (router.canGoBack()) router.back(); else router.replace('/'); })
           .catch((cause: unknown) => { closed.current = false; setError(errorMessage(cause)); setBusy(false); });
@@ -179,7 +225,11 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   const header = <Stack.Screen options={{ headerRight: () => <Text accessibilityLiveRegion="polite" style={[e.draftBadge, !!draftError && { color: color.error }]}>{draftLabel}</Text> }} />;
   if (!form) return <>{header}{error ? <View style={s.content}><ErrorNotice message={trMessage(error)} retry={() => { setError(''); setRetry((v) => v + 1); }} /><Button title={tr("返回訂單")} secondary onPress={() => router.replace('/')} /></View> : <Loading />}</>;
   let total: number | null = null;
-  try { total = evaluate(form, false).total; } catch { /* Incomplete or invalid input is shown as a pending total. */ }
+  try { total = evaluateEditor(form, false).total; } catch { /* Incomplete or invalid input is shown as a pending total. */ }
+  const link = form.payment?.kind === 'payment_link' ? form.payment : null;
+  let linkHost = '', linkError = '';
+  try { if (link?.paymentUrl) linkHost = validatePaymentUrl(link.paymentUrl).displayHost; } catch (cause) { linkError = errorMessage(cause); }
+  const linkConfirmed = !!link?.confirmed || reviewState.phase === 'confirmed';
   const itemChange = (id: string, key: 'name' | 'price' | 'quantity', value: string) => change({ ...form, items: form.items.map((item) => item.id === id ? { ...item, [key]: value } : item) }, `item.${id}.${key}`);
   function switchShipping(shipping: Shipping) {
     const apply = () => change({ ...form!, shipping, shippingFee: shipping === 'custom' ? form!.shippingFee : '0' }, 'shippingFee');
@@ -207,7 +257,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       <View style={f.section} onLayout={(event) => { sectionPositions.current.items = event.nativeEvent.layout.y; }}>
         <SectionHeading title={tr`商品明細 · ${form.items.length}`} right={<TextAction title={tr("加入商品")} icon="add" disabled={busy || form.items.length >= 20}
           onPress={() => change({ ...form, items: [...form.items, { id: randomUUID(), name: '', price: '', quantity: '1' }] }, 'items')} />} />
-        <View style={[e.row,{justifyContent:'flex-start'}]}><TextAction title={tr("選擇常用商品")} icon="star-outline" disabled={busy || productSlots(form)<=0} onPress={()=>{Keyboard.dismiss();setPickerOpen(true);}}/></View>
+        <View style={[e.row,{justifyContent:'flex-start'}]}><TextAction title={tr("選擇常用商品")} icon="star-outline" disabled={busy || productSlots({ ...form, payment: undefined })<=0} onPress={()=>{Keyboard.dismiss();setPickerOpen(true);}}/></View>
         {!!fields.items && <Text accessibilityRole="alert" style={e.error}>{trMessage(fields.items)}</Text>}
         <View style={e.surface}>
           {form.items.length === 0 && <View style={[e.inset, { alignItems: 'center', paddingVertical: 20 }]}>
@@ -279,7 +329,22 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
             style={{ textAlign: 'right', fontVariant: ['tabular-nums'] }} onFocus={() => revealInput('discount')} onBlur={() => releaseInput('discount')} onChangeText={(value) => change({ ...form, discount: value }, 'discount')} />
         </View>
       </View>
-      <OrderPaymentSection value={form.payment} disabled={busy} onChange={(payment) => change({ ...form, payment, paymentChosen: true }, 'payment')} />
+      <View style={f.section} onLayout={event => { sectionPositions.current.payment = event.nativeEvent.layout.y; }}>
+        <OrderPaymentSection value={form.payment} disabled={busy} onChange={(payment) => change({ ...form, payment, paymentChosen: true }, 'payment')} />
+        {link && <>
+          {!!link.accountName && <Text style={e.body}>{link.accountName}</Text>}
+          <CompactField ref={ref => { inputs.current.paymentUrl = ref; }} label={tr('本單付款連結')} accessibilityLabel={tr('本單付款連結')} value={link.paymentUrl}
+            editable={!busy} multiline keyboardType="url" autoCapitalize="none" autoCorrect={false} spellCheck={false} autoComplete="off" textContentType="none" smartInsertDelete={false}
+            onFocus={() => revealInput('paymentUrl')} onBlur={() => releaseInput('paymentUrl')}
+            onChangeText={paymentUrl => change({ ...form, payment: { ...link, paymentUrl } }, 'paymentUrl')} error={linkError ? trMessage(linkError) : undefined} />
+          {!!linkHost && <><Text style={e.caption}>{tr('實際主機')}</Text><Text style={e.body}>{linkHost}</Text></>}
+          <Text accessibilityLiveRegion="polite" style={[e.caption, linkConfirmed && { color: color.green }]}>{!link.paymentUrl ? tr('尚未填寫本單連結') : linkError ? tr('連結格式不符合要求') : linkConfirmed ? tr('本單已確認') : reviewState.phase === 'expired' ? tr('本次核對已失效') : reviewState.phase === 'changed' ? tr('付款資料已變更，請重新核對') : tr('格式符合要求，尚未確認')}</Text>
+          {reviewState.phase === 'error' && <Text accessibilityRole="alert" style={e.error}>{tr('未能完成本次核對，請重新核對。')}</Text>}
+          <Text style={e.caption}>{tr('可儲存空連結或尚未確認的普通訂單；未完成資料不能用於正式付款請求。')}</Text>
+          <Text style={e.caption}>{tr('店舖確認不代表本單確認。App 不驗證支付服務、連結金額、有效期或真實到帳。')}</Text>
+          <ActionButton title={tr('核對付款資料')} secondary busy={preparingReview || reviewState.phase === 'preparing'} disabled={busy || !linkHost || !!linkError || linkConfirmed} onPress={prepareReview} />
+        </>}
+      </View>
       <View style={f.section} onLayout={(event) => { sectionPositions.current.note = event.nativeEvent.layout.y; }}>
         <SectionHeading title={tr("訂單備註（選填）")} icon="document-text-outline" />
         <CompactField ref={(ref) => { inputs.current.note = ref; }} accessibilityLabel={tr("訂單備註（選填）")} value={form.note} editable={!busy} multiline
@@ -296,11 +361,12 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         <View style={{ flex: keyboardVisible || !expandedFields ? 1 : undefined, minWidth: 0, gap: 2 }}><Text style={e.caption}>{tr`應付總額`}</Text>
           <Text style={[e.numeric, f.footerTotal, { textAlign: 'left', fontSize: total === null || keyboardVisible ? 16 : 23 }]}>{total === null ? tr("待填寫有效金額") : money(total)}</Text></View>
         {keyboardVisible ? <TextAction title={tr("完成輸入")} onPress={Keyboard.dismiss} /> :
-          <View style={{ maxWidth: '100%' }}><ActionButton title={isNew ? tr("儲存訂單") : tr("儲存修改")} icon="document-text-outline" busy={busy} onPress={save} /></View>}
+          <View style={{ maxWidth: '100%' }}><ActionButton title={isNew ? tr("儲存訂單") : tr("儲存修改")} icon="document-text-outline" busy={busy} disabled={preparingReview || reviewState.phase === 'preparing' || reviewState.phase === 'confirming'} onPress={() => { void save(); }} /></View>}
       </View>
     </View>
   </KeyboardAvoidingView>
-  {pickerOpen && <ProductPickerModal slots={productSlots(form)} onClose={()=>setPickerOpen(false)} onAdd={addProduct}/>}
+  {pickerOpen && <ProductPickerModal slots={productSlots({ ...form, payment: undefined })} onClose={()=>setPickerOpen(false)} onAdd={addProduct}/>}
+  <PaymentLinkReviewModal state={reviewState} onCancel={() => review.invalidate('idle')} onConfirm={() => { if (current.current) void review.confirm(current.current); }} />
   </View></>;
 }
 

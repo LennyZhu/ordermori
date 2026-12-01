@@ -9,7 +9,7 @@ export const unavailablePaymentLinkRuntime: PaymentLinkRuntime = {
   sha256: async () => { throw linkError(); }, nonce: () => { throw linkError(); }, nowMs: () => performance.now(),
 };
 export function linkError() { return new DomainError('payment_link_data', '付款連結資料或確認會話無效，請重新核對。'); }
-export function linkNotAvailable() { return new DomainError('payment_link_unavailable', '此版本尚未開放付款連結的畫面或付款通知。'); }
+export function linkNotAvailable() { return new DomainError('payment_link_unavailable', '此開發階段尚未開放付款連結的付款通知、複製或分享。'); }
 export type OrderWriteInput = Omit<OrderInput, 'payment'> & { payment?: StagedPaymentSnapshot | null };
 export type StoredOrderDetail = Omit<OrderDetail, 'payment'> & { payment: StagedPaymentSnapshot | null };
 export type LinkDraftSelection = Pick<PaymentLinkSnapshotV2, 'kind' | 'methodId' | 'shopId' | 'revision' | 'serviceName' | 'accountName' | 'paymentUrl'> & { draftVersion: 1 };

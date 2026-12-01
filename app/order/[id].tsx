@@ -7,7 +7,8 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useApp } from '../../src/AppProvider';
 import { availableActions, editable, errorMessage, financialProtectionMessage, money } from '../../src/domain/model';
-import type { Action, Order, OrderDetail } from '../../src/domain/model';
+import type { Action, Order } from '../../src/domain/model';
+import type { StoredOrderDetail } from '../../src/data/paymentLinkData';
 import { Button, ErrorNotice, Loading, color, dateText, s, shippingText, statusText } from '../../src/ui/common';
 import { ActionButton, AmountRow, CompactField, OrderStates, SectionHeading, TextAction, e } from '../../src/ui/editorial';
 import { OrderPaymentSection } from '../../src/ui/OrderPaymentSection';
@@ -32,7 +33,7 @@ export default function OrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>(); const router = useRouter();
   const { store, version } = useApp();
   const { fontScale } = useWindowDimensions();
-  const [data, setData] = useState<OrderDetail | null>(null);
+  const [data, setData] = useState<StoredOrderDetail | null>(null);
   const [error, setError] = useState(''); const [retry, setRetry] = useState(0);
   const [pending, setPending] = useState<{ action: Action; order: Order } | null>(null);
   const [productSeed,setProductSeed] = useState<ProductInput | null>(null),[catalogMessage,setCatalogMessage] = useState('');
@@ -40,7 +41,7 @@ export default function OrderDetailScreen() {
   const [busy, setBusy] = useState(false); const lock = useRef(false);
   useEffect(() => {
     let active = true;
-    store.getOrder(id).then((detail) => { if (active) { setData(detail); setError(''); } }).catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
+    store.getStoredOrder(id).then((detail) => { if (active) { setData(detail); setError(''); } }).catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; };
   }, [store, version, id, retry]);
   async function confirm() {
@@ -101,7 +102,8 @@ export default function OrderDetailScreen() {
         </View>
       </View>
       <OrderPaymentSection value={data.payment} readOnly />
-      <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />
+      {data.payment?.kind === 'payment_link' ? <Text style={e.caption}>{tr('付款連結的付款通知及複製功能將於下一階段開放。')}</Text> :
+        <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
       {actions.length > 0 && <View style={{ gap: 10 }}><SectionHeading title={tr("跟進訂單")} />
         <Text style={e.caption}>{tr`手動登記事實；App 不核實到帳、不寄貨，亦不執行退款。`}</Text>
         {primaryAction && <ActionButton title={actionTitle(primaryAction, order)} icon={primaryAction === 'mark_paid' ? 'checkmark-circle-outline' : 'cube-outline'} onPress={() => openAction(primaryAction)} />}

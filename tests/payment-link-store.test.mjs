@@ -356,14 +356,14 @@ for(const action of ['paid','corrected','refunded','cancelled','inconsistent']){
     }finally{f.close();}
   });
 }
-test('[SQLite] reopen preserves formal confirmation, while legacy UI and all notice paths remain explicitly blocked',async()=>{
+test('[SQLite] reopen preserves formal confirmation and union reads, while all notice paths remain explicitly blocked',async()=>{
   const f=await fixture(12,true);try{
     const saved=await create(f),before=await f.store.getStoredOrder(saved.id);
     const reopenedDb=new DatabaseSync(join(f.dir,'live.sqlite'));
     try{
       const store=new OrderStore(port(reopenedDb),randomUUID,()=>DATE,undefined,undefined,f.runtime);await store.initialize();
       assert.deepEqual((await store.getStoredOrder(saved.id)).payment,before.payment);
-      await assert.rejects(store.getOrder(saved.id),{code:'payment_link_unavailable'});
+      assert.deepEqual((await store.getOrder(saved.id)).payment,before.payment);
       await assert.rejects(store.getNoticeContext(saved.id),{code:'payment_link_unavailable'});
       await assert.rejects(store.recordNoticeFile({orderId:saved.id},''),{code:'payment_link_unavailable'});
       assert.deepEqual((await store.getPaymentSettings()).methods,[]);

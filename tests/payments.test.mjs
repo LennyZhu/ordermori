@@ -471,7 +471,7 @@ test('payment settings and order UI expose all kinds and gate reconfirmation on 
   assert.match(list, /PAYMENT_KINDS\.map/);
   assert.match(route, /isPaymentKind\(param\) \? param : null/);
   assert.match(order, /PAYMENT_KINDS\.flatMap/);
-  assert.match(order, /onChange\?\.\(snapshotOf\(method\)\)/);
+  assert.match(order, /select\(snapshotOf\(method\)\)/);
   assert.match(route, /\.\.\.old, \.\.\.value, confirmed: false/);
   const save = route.slice(route.indexOf('async function save()'), route.indexOf('const header'));
   assert.equal([...save.matchAll(/store\.savePaymentMethod/g)].length, 1);

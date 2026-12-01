@@ -13,8 +13,14 @@ import { ErrorNotice, Loading, color, s } from '../../../src/ui/common';
 import { ActionButton, CompactField, SectionHeading, TextAction, e } from '../../../src/ui/editorial';
 import { PaymentQr } from '../../../src/ui/PaymentQr';
 import { usePaymentKeyboard } from '../../../src/ui/usePaymentKeyboard';
+import { PaymentLinkSettingsScreen } from '../../../src/ui/PaymentLinkSettingsScreen';
 
 export default function PaymentEditScreen() {
+  const { kind } = useLocalSearchParams<{ kind: string }>();
+  return kind === 'payment_link' ? <PaymentLinkSettingsScreen /> : <LegacyPaymentEditScreen />;
+}
+
+function LegacyPaymentEditScreen() {
   useLanguage();
   const { kind: param } = useLocalSearchParams<{ kind: string }>(); const router = useRouter(); const { store } = useApp();
   const kind = isPaymentKind(param) ? param : null;

@@ -9,6 +9,7 @@ import { useApp } from '../../../src/AppProvider';
 import { errorMessage } from '../../../src/domain/model';
 import { PAYMENT_KINDS, hasOptionalPayee, emptyPayment, paymentIssues, paymentName } from '../../../src/domain/payment';
 import type { PaymentKind, PaymentSettings } from '../../../src/domain/payment';
+import type { PaymentLinkMethod } from '../../../src/domain/paymentLink';
 import { ErrorNotice, Loading, color, s } from '../../../src/ui/common';
 import { TextAction, e } from '../../../src/ui/editorial';
 
@@ -16,13 +17,15 @@ export default function PaymentsScreen() {
   useLanguage();
   const { store, version } = useApp(); const router = useRouter();
   const [data, setData] = useState<PaymentSettings | null>(null); const [error, setError] = useState('');
+  const [linkMethod, setLinkMethod] = useState<PaymentLinkMethod | null>(null);
   const [retry, setRetry] = useState(0); const [busy, setBusy] = useState(false); const lock = useRef(false);
   const previous = useRef<PaymentSettings | null>(null); const [notice, setNotice] = useState('');
   useFocusEffect(useCallback(() => { setRetry((value) => value + 1); }, []));
   useEffect(() => {
     let active = true;
-    store.getPaymentSettings().then((value) => {
+    Promise.all([store.getPaymentSettings(), store.getPaymentLinkMethod()]).then(([value, link]) => {
       if (active) {
+        setLinkMethod(link);
         if (previous.current) {
           const changed = value.methods.find((method) => previous.current?.methods.find((old) => old.methodId === method.methodId)?.revision !== method.revision);
           if (changed) setNotice(changed.status === 'ready' ? `${paymentName[changed.kind]}資料已儲存。` : `${paymentName[changed.kind]}已儲存，仍未完成設定。`);
@@ -99,7 +102,17 @@ export default function PaymentsScreen() {
             style={({ pressed }) => [e.iconButton, (pressed || busy) && e.pressed]}><Ionicons name="chevron-forward" size={16} color={color.muted} /></Pressable>
         </View>
       </View>;
-    })}</View>
+    })}<View style={[e.divider, { marginHorizontal: 14 }]} />
+      <Pressable accessibilityRole="button" accessibilityLabel={tr('付款連結')} disabled={busy} onPress={() => router.push({ pathname: '/shop/payments/[kind]', params: { kind: 'payment_link' } })}
+        style={({ pressed }) => [e.inset, e.row, { minHeight: 72 }, (pressed || busy) && e.pressed]}>
+        <Ionicons name="link-outline" size={20} color={color.ink} />
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}><Text style={e.fieldLabel}>{tr('付款連結')}</Text>
+          <Text style={e.caption}>{linkMethod ? linkMethod.confirmed ? tr('已填妥 · 商家已確認') : tr('資料未完成') : tr('尚未設定')}</Text>
+          {linkMethod && <Text style={e.caption}>{linkMethod.serviceName}</Text>}
+          {!!linkMethod?.accountName && <Text style={e.caption}>{linkMethod.accountName}</Text>}
+        </View><Ionicons name="chevron-forward" size={16} color={color.muted} />
+      </Pressable>
+    </View>
     <Text style={e.caption}>{tr`只套用完整且經商家確認的預設資料到新草稿。預設資料變為未完成或圖片缺失時會暫停套用；既有草稿及訂單不變。`}</Text>
     {!!data?.defaultMethodId && <TextAction title={tr("清除預設收款方式")} disabled={busy} onPress={() => { void setDefault(null); }} />}
     <View style={[e.row, { alignItems: 'flex-start' }]}><Ionicons name="information-circle-outline" size={17} color={color.muted} /><Text style={[e.caption, { flex: 1 }]}>{tr`「已填妥」只表示商家已提供並確認資料；App 不驗證官方碼、帳戶或真實到帳。`}</Text></View>

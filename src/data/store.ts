@@ -7,7 +7,7 @@ import { freeEntitlements } from '../domain/pro.ts';
 import type { EntitlementAccess } from '../domain/pro.ts';
 import { freeOrderPermission } from '../domain/quota.ts';
 import { monthlyQuota } from './monthlyQuota.ts';
-import type { Action, Draft, Filter, History, HomeData, Order, OrderDetail, OrderInput, OrderItem, Shop } from '../domain/model.ts';
+import type { Action, Filter, History, HomeData, Order, OrderInput, OrderItem, Shop } from '../domain/model.ts';
 import { hasOptionalPayee, isQrPaymentKind, isPaymentKind, normalizePayment, paymentStatus, snapshotOf } from '../domain/payment.ts';
 import type { QrPaymentKind, PaymentAsset, PaymentChoice, PaymentInput, PaymentKind, PaymentMethod, PaymentSettings, PaymentSnapshot, QrState } from '../domain/payment.ts';
 import { buildNotice, defaultNoticePreferences, noticeSourceKey, noticeFileLocale, noticeFileBranding, NOTICE_TEMPLATES } from '../domain/notice.ts';
@@ -18,7 +18,7 @@ import { noticeSchemaDiagnostic } from './noticeCompatibility.ts';
 import { buildPaymentLinkConfirmation, validatePaymentLinkMethod, validatePaymentLinkSnapshot } from '../domain/paymentLink.ts';
 import type { PaymentLinkMethod, PaymentLinkSnapshotV2, PaymentLinkBindingInput, StagedPaymentSnapshot } from '../domain/paymentLink.ts';
 import { validatePaymentUrl } from '../domain/paymentLinkUrl.ts';
-import { copyOrderWriteInput, isLinkDraftInput, linkError, linkNotAvailable, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
+import { copyOrderWriteInput, linkError, linkNotAvailable, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
 import type { DataDraft, LinkCommitOptions, LinkDraftInput, LinkReviewTarget, OrderWriteInput, PaymentLinkRuntime, StoredOrderDetail } from './paymentLinkData.ts';
 
 type Binding = string | number | null;
@@ -308,9 +308,10 @@ export class OrderStore {
       const reviewId = this.linkRuntime.nonce();
       if (!reviewId || this.linkReviews.has(reviewId)) throw linkError();
       if (this.linkReviews.size >= 64) this.linkReviews.delete(this.linkReviews.keys().next().value!);
-      this.linkReviews.set(reviewId, { target: scopedTarget, key: actual.key, editSeq: actual.editSeq, sourceHash: proof.sourceHash, expires: this.linkRuntime.nowMs() + 10 * 60 * 1000, token: null });
+      const expiresAtMs = this.linkRuntime.nowMs() + 10 * 60 * 1000;
+      this.linkReviews.set(reviewId, { target: scopedTarget, key: actual.key, editSeq: actual.editSeq, sourceHash: proof.sourceHash, expires: expiresAtMs, token: null });
       return { reviewId, serviceName: selection.serviceName, accountName: selection.accountName, paymentUrl: selection.paymentUrl,
-        displayHost: validatePaymentUrl(selection.paymentUrl).displayHost, totalMinor: values.total, currency: 'HKD' as const };
+        displayHost: validatePaymentUrl(selection.paymentUrl).displayHost, totalMinor: values.total, currency: 'HKD' as const, expiresAtMs };
     }));
   }
   // A3 must call this only from an explicit merchant confirmation action.
@@ -329,6 +330,9 @@ export class OrderStore {
   private consumeLinkToken(token: string | undefined) {
     if (!token) return;
     for (const [id, review] of this.linkReviews) if (review.token === token) this.linkReviews.delete(id);
+  }
+  async cancelPaymentLinkReview(reviewId: string) {
+    return this.enqueue(async () => { this.linkReviews.delete(reviewId); });
   }
   private async readOrderPayment(order: Order): Promise<StagedPaymentSnapshot | null> {
     const row = await this.db.first<{ kind: string; payload: string }>('SELECT kind,payload FROM order_payment_snapshots WHERE order_id=? AND shop_id=?', [order.id, order.shop_id]);
@@ -487,22 +491,23 @@ export class OrderStore {
     return this.enqueue(async () => { const quota = await this.atomic(() => monthlyQuota(this.db, this.now())); return { ...quota, canCreate: this.entitlements.current().unlimited && !quota.clockRollback || quota.canCreate }; });
   }
   // Read-only homepage projection; never opens, creates or updates a draft.
-  async getDraftInput(): Promise<OrderInput | null> {
+  async getDraftInput(): Promise<DataDraft['input'] | null> {
     return this.enqueue(async () => {
       const state = await this.state();
       const row = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND shop_id=?', [state.active_shop_id]);
       if (!row) return null;
       const parsed = JSON.parse(row.payload) as { version: number; input: OrderInput };
-      if (parsed.version === 2) throw linkNotAvailable();
+      if (parsed.version === 2) {
+        if (Object.keys(parsed).length !== 2) throw linkError();
+        return validateLinkDraft(parsed.input, state.active_shop_id);
+      }
       if (parsed.input?.payment && !isPaymentKind(parsed.input.payment.kind)) throw linkError();
       if (parsed.version !== 1 || !Array.isArray(parsed.input?.items)) throw new DomainError('draft', '草稿格式不支援，未覆寫原資料。');
       return parsed.input;
     });
   }
-  async openDraft(): Promise<Draft> {
-    const draft = await this.openDataDraft();
-    if (isLinkDraftInput(draft.input)) throw linkNotAvailable();
-    return { ...draft, input: draft.input };
+  async openDraft(): Promise<DataDraft> {
+    return this.openDataDraft();
   }
   async openDataDraft(): Promise<DataDraft> {
     return this.enqueue(async () => this.atomic(async () => {
@@ -619,10 +624,8 @@ export class OrderStore {
     const history = await this.db.all<History>("SELECT * FROM status_history WHERE order_id=? AND shop_id=? AND axis='payment' ORDER BY rowid", [order.id, order.shop_id]);
     return financialState(order, history);
   }
-  async getOrder(id: string): Promise<OrderDetail> {
-    const detail = await this.getStoredOrder(id);
-    if (detail.payment?.kind === 'payment_link') throw linkNotAvailable();
-    return { ...detail, payment: detail.payment };
+  async getOrder(id: string): Promise<StoredOrderDetail> {
+    return this.getStoredOrder(id);
   }
   async getStoredOrder(id: string): Promise<StoredOrderDetail> {
     return this.enqueue(async () => {
