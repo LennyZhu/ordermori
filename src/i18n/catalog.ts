@@ -1,5 +1,10 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {id:'settings',zh:'設定',en:'Settings'},
+  {id:'settingsGeneral',zh:'一般設定',en:'General'},
+  {id:'settingsAboutSupport',zh:'關於與支援',en:'About & support'},
+  {id:'shopPlanUpgrade',zh:'升級 Pro，解鎖無限開單。',en:'Upgrade to Pro for unlimited orders.'},
+  {id:'shopPlanAllowanceRules',zh:'免費額度規則',en:'Free allowance rules'},
   {id:'multicurrencyOutputPending',zh:'此開發階段暫未支援非 HKD 訂單的付款通知、圖片輸出及複製。',en:'Payment notices, image export and copying are not yet available for non-HKD orders in this development phase.'},
   {id:'orderProductSeed',zh:'此商品沿用原訂單的貨幣及單價。',en:'This product uses the original order’s currency and unit price.'},
   {"id": "orderCurrency", "zh": "訂單貨幣", "en": "Order currency"},
