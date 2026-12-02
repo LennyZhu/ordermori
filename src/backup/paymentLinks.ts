@@ -1,12 +1,13 @@
+import { currencyContext, captureCurrencyDraft } from '../domain/currencyOrder.ts';
 import type { BackupData } from './data.ts';
 import { failBackup } from './archive.ts';
-import { validatePaymentLinkMethod, validatePaymentLinkSnapshot } from '../domain/paymentLink.ts';
+import { validatePaymentLinkMethod, validateCurrencyPaymentLinkSnapshot } from '../domain/paymentLink.ts';
 import type { PaymentLinkMethod, PaymentLinkSha256 } from '../domain/paymentLink.ts';
 import { validateLinkDraft } from '../data/paymentLinkData.ts';
 
 export function hasPaymentLinks(data: BackupData) {
   return [...data.payment_methods, ...data.order_payment_snapshots].some(row => row.kind === 'payment_link') ||
-    data.drafts.some(row => JSON.parse(String(row.payload)).version === 2);
+    data.drafts.some(row => {const e=JSON.parse(String(row.payload));return e.version===2 || (e.version===3 && e.input?.payment?.kind==='payment_link');});
 }
 export async function validateBackupPaymentLinks(data: BackupData, sha256: PaymentLinkSha256) {
   try {
@@ -22,15 +23,16 @@ export async function validateBackupPaymentLinks(data: BackupData, sha256: Payme
     }
     for (const row of data.order_payment_snapshots.filter(row => row.kind === 'payment_link')) {
       const order = data.orders.find(order => order.id === row.order_id && order.shop_id === row.shop_id);
-      if (!order || order.currency !== 'HKD' || row.qr_asset_id !== null) throw Error();
-      const snapshot = await validatePaymentLinkSnapshot(JSON.parse(String(row.payload)), { shopId: String(order.shop_id),
-        requestId: String(order.creation_request_id), totalMinor: Number(order.total_cents), currency: 'HKD', minorUnitDigits: 2 }, sha256);
+      if (!order || row.qr_asset_id !== null) throw Error();
+      const snapshot = await validateCurrencyPaymentLinkSnapshot(JSON.parse(String(row.payload)), { shopId: String(order.shop_id),
+        requestId: String(order.creation_request_id), totalMinor: Number(order.total_cents), ...currencyContext(order) }, sha256);
       const method = methods.get(snapshot.shopId);
       if (!method || snapshot.methodId !== method.methodId || snapshot.revision > method.revision ||
         (snapshot.revision === method.revision && (snapshot.serviceName !== method.serviceName || snapshot.accountName !== method.accountName))) throw Error();
     }
     for (const row of data.drafts) {
       const envelope = JSON.parse(String(row.payload));
+      if(envelope.version===3) { const e=captureCurrencyDraft(envelope,String(row.shop_id)); if(e.input.payment?.kind!=='payment_link') continue; const m=methods.get(String(row.shop_id));if(!m || m.methodId!==e.input.payment.methodId || m.revision<e.input.payment.revision) throw Error();continue; }
       if (envelope.version !== 2) continue;
       if (Object.keys(envelope).length !== 2 || !Object.hasOwn(envelope, 'input')) throw Error();
       const draft = validateLinkDraft(envelope.input, String(row.shop_id)), method = methods.get(String(row.shop_id));

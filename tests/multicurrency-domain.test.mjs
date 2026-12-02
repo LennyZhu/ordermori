@@ -16,7 +16,7 @@ import { productPriceInput } from '../src/domain/catalog.ts';
 import { paymentLinkBindingSource, buildPaymentLinkConfirmation, paymentLinkBindingMatches,
   paymentLinkSnapshotOfMethod, validatePaymentLinkSnapshot } from '../src/domain/paymentLink.ts';
 import { SCHEMA_VERSION, MIGRATIONS } from '../src/data/migrations.ts';
-import { checkSchema, readBackupData, validateData } from '../src/backup/data.ts';
+import { checkSchema, readBackupData, validateData, assertProductionRestoreData } from '../src/backup/data.ts';
 import { fixture, order, port, DATE } from './helpers/notice-bilingual.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -308,7 +308,7 @@ test('[B1A production] original confirmation and snapshot validators still accep
       totalMinor: input.totalMinor, currency, minorUnitDigits: input.minorUnitDigits }, sha256), fails('payment_link_structure'));
   }
 });
-test('[B1A production] numeric staged orders cannot pass Store writes; v12 currency constraint remains active', async () => {
+test('[B1A production] numeric staged orders cannot pass Store writes; v13 currency immutability remains active', async () => {
   const f = await fixture();
   try {
     const draft = await f.store.openDraft();
@@ -321,40 +321,37 @@ test('[B1A production] numeric staged orders cannot pass Store writes; v12 curre
     const id = await order(f), before = await f.store.getOrder(id);
     for (const currency of ['TWD', 'JPY', 'KRW']) {
       await assert.rejects(f.store.updateOrder(id, before.order.revision, numericInput(currency)));
-      assert.throws(() => f.db.prepare('UPDATE orders SET currency=? WHERE id=?').run(currency, id), /CHECK constraint failed/);
+      assert.throws(() => f.db.prepare('UPDATE orders SET currency=? WHERE id=?').run(currency, id), /currency is immutable/);
       assert.deepEqual(await f.store.getOrder(id), before);
     }
     assert.deepEqual(f.db.prepare('SELECT DISTINCT currency FROM orders').all().map(row => row.currency), ['HKD']);
-    assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 12);
-    assert.equal(SCHEMA_VERSION, 12); assert.equal(MIGRATIONS.at(-1).version, 12);
+    assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 13);
+    assert.equal(SCHEMA_VERSION, 13); assert.equal(MIGRATIONS.at(-1).version, 13);
     assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { f.db.close(); }
 });
-test('[B1A production boundary] legacy string OrderInput ignores extra currency metadata; it is not a multicurrency adapter', async () => {
+test('[B1A production boundary] legacy string OrderInput rejects extra non-HKD currency metadata', async () => {
   const f = await fixture();
   try {
     const draft = await f.store.openDraft(), input = { ...blankInput('a'), buyer: 'Synthetic',
       items: [{ id: 'a', name: 'Synthetic', price: '12.34', quantity: '1' }], currency: 'JPY', minorUnitDigits: 0 };
-    const id = await f.store.createOrder(draft.requestId, input);
-    const row = f.db.prepare('SELECT currency,total_cents FROM orders WHERE id=?').get(id);
-    assert.equal(row.currency, 'HKD'); assert.equal(row.total_cents, 1234);
-    // This existing runtime behavior is documented for B1B; no new adapter may
-    // pass non-HKD intent to the old string API and assume it will reject it.
+    await assert.rejects(f.store.createOrder(draft.requestId,input),{code:'currency_data'});
+    assert.equal(f.db.prepare('SELECT count(*) n FROM orders').get().n,0);
   } finally { f.db.close(); }
 });
-test('[B1A production] backup business validation still rejects non-HKD and trusted schema stays v12', async () => {
+test('[B1A production] backup business validation still rejects non-HKD and production restore remains HKD-only at v13', async () => {
   const f = await fixture();
   try {
     await order(f);
     const data = await readBackupData(f.adapter);
-    assert.equal(validateData(data).schemaVersion, 12);
+    assert.equal(validateData(data).schemaVersion, 13);
     for (const currency of ['TWD', 'JPY', 'KRW']) {
       const forged = structuredClone(data); forged.orders[0].currency = currency;
-      assert.throws(() => validateData(forged), /備份訂單幣種不支援/);
+      assert.throws(() => assertProductionRestoreData(forged), /備份訂單幣種不支援/);
     }
     assert.equal(await checkSchema(f.adapter, async () => {
       const db = new DatabaseSync(':memory:'); return { db: port(db), close: async () => db.close() };
-    }), 12);
+    }), 13);
   } finally { f.db.close(); }
 });
 test('[B1A production] permanent financial lock, full refund and notice source survive staged calculations', async () => {
@@ -380,13 +377,13 @@ test('[B1A production] permanent financial lock, full refund and notice source s
     assert.equal(detail.financialState, 'locked');
   } finally { f.db.close(); }
 });
-test('[B1A production] no app or production src module imports or re-exports the staged domain', () => {
+test('[B1A production] no unadapted app or UI module directly imports the multicurrency domain', () => {
   const root = new URL('../', import.meta.url);
   const walk = url => readdirSync(url, { withFileTypes: true }).flatMap(entry => {
     const child = new URL(entry.name + (entry.isDirectory() ? '/' : ''), url);
     return entry.isDirectory() ? walk(child) : /\.(ts|tsx)$/.test(entry.name) ? [child] : [];
   });
-  for (const file of [...walk(new URL('app/', root)), ...walk(new URL('src/', root))]) {
+  for (const file of [...walk(new URL('app/', root)), ...walk(new URL('src/ui/', root))]) {
     if (file.pathname.includes('/domain/staged/')) continue;
     const source = ts.preProcessFile(readFileSync(file, 'utf8'), true);
     for (const imported of source.importedFiles) assert.ok(!new URL(imported.fileName, file).pathname.includes('/domain/staged/'), file.pathname);

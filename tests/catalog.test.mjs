@@ -57,7 +57,7 @@ test('duplicate names need explicit confirmation; edits/deletes/selections rejec
 
 test('catalog access is scoped to the active shop for list/read/update/delete',async()=>{
   const f=await fixture();try{
-    f.db.prepare('INSERT INTO shops VALUES(?,?,?,?)').run('other-shop','其他合成店','',date);
+    f.db.prepare('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)').run('other-shop','其他合成店','',date);
     f.db.prepare('INSERT INTO catalog_products(id,shop_id,name,unit_price_cents,created_at,updated_at) VALUES(?,?,?,?,?,?)').run('other-product','other-shop','其他商品',100,date,date);
     assert.deepEqual(await f.store.listProducts(),[]);await assert.rejects(f.store.getProduct('other-product'));await assert.rejects(f.store.saveProduct({name:'不應寫入',price:'1'},{id:'other-product',revision:1}));await assert.rejects(f.store.deleteProduct('other-product',1));
     assert.equal(f.db.prepare('SELECT name FROM catalog_products WHERE id=?').get('other-product').name,'其他商品');
@@ -100,11 +100,11 @@ test('v6 -> current on fresh and original historical trigger variants is forward
   for(const legacy of [false,true]){
     const db=new DatabaseSync(':memory:');try{
       const p=adapter(db);await createSchema(p,6,legacy,false,legacy);
-      db.prepare('INSERT INTO shops VALUES(?,?,?,?)').run('shop','合成舊店','',date);db.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('profile','shop');
-      const old=db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL AND NOT (type='table' AND name IN ('notice_files','notice_preferences','payment_assets','payment_methods','order_payment_snapshots','shop_payment_defaults')) ORDER BY name").all();
+      db.prepare('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)').run('shop','合成舊店','',date);db.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('profile','shop');
+      const old=db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL AND NOT (type='table' AND name IN ('orders','order_items','shops','status_history','creation_ledger','notice_files','notice_preferences','payment_assets','payment_methods','order_payment_snapshots','shop_payment_defaults')) AND name NOT IN ('locked_notice_preferences_insert','locked_notice_preferences_delete') ORDER BY name").all();
       assert.equal(await checkSchema(p,reference),6);await p.exec('PRAGMA query_only=OFF');const store=new OrderStore(p,randomUUID);await store.initialize();await store.initialize();
       assert.equal(db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);assert.deepEqual(await store.listProducts(),[]);
-      assert.deepEqual(db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'catalog_products%' AND name NOT LIKE 'quota_%' AND name NOT LIKE 'payment_link_default_%' AND NOT (type='table' AND name IN ('notice_files','notice_preferences','payment_assets','payment_methods','order_payment_snapshots','shop_payment_defaults')) ORDER BY name").all(),old);
+      assert.deepEqual(db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'catalog_products%' AND name NOT LIKE 'quota_%' AND name NOT LIKE 'payment_link_default_%' AND name NOT LIKE 'item_sum_safe_%' AND name NOT LIKE 'payment_currency_%' AND name!='order_currency_immutable' AND name NOT IN ('locked_notice_preferences_insert','locked_notice_preferences_delete') AND NOT (type='table' AND name IN ('orders','order_items','shops','status_history','creation_ledger','notice_files','notice_preferences','payment_assets','payment_methods','order_payment_snapshots','shop_payment_defaults')) ORDER BY name").all(),old);
       assert.equal(await checkSchema(p,reference),SCHEMA_VERSION);
     }finally{db.close();}
   }
@@ -135,7 +135,7 @@ test('current catalog participates in actual WAL snapshot/archive/import/restore
 test('v6 format-1 backup without catalog migrates only on its copy, restores empty catalog and preserves quota',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'ordermori-catalog-v6-')),target=await fixture(),old=new DatabaseSync(join(dir,'v6.sqlite'));try{
     const p=adapter(old);await createSchema(p,6,true,false,true);
-    old.prepare('INSERT INTO shops VALUES(?,?,?,?)').run('old-shop','合成 v6 舊店','',date);old.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('old-profile','old-shop');
+    old.prepare('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)').run('old-shop','合成 v6 舊店','',date);old.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('old-profile','old-shop');
     assert.equal(await checkSchema(p,reference),6);
     execFileSync('/usr/bin/python3',['-c','import sqlite3,sys\ns=sqlite3.connect(sys.argv[1]);d=sqlite3.connect(sys.argv[2]);s.backup(d);d.close();s.close()',join(dir,'v6.sqlite'),join(dir,'snapshot.sqlite')]);
     const summary={orders:0,items:0,media:0,createdCount:0,profileId:'old-profile',schemaVersion:6};
@@ -181,7 +181,7 @@ test('catalog values persist across closing/reopening a real SQLite file and rep
 test('v7 migration failure rolls back its new table/index and keeps the v6 business database retryable',async()=>{
   const db=new DatabaseSync(':memory:');try{
     const p=adapter(db);await createSchema(p,6,true,false,true);
-    db.prepare('INSERT INTO shops VALUES(?,?,?,?)').run('shop','合成舊店','',date);db.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('profile','shop');
+    db.prepare('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)').run('shop','合成舊店','',date);db.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('profile','shop');
     const before=db.prepare('SELECT * FROM app_state').all();const broken={...p,exec:async sql=>{await p.exec(sql);if(sql.includes('CREATE TABLE catalog_products'))throw Error('synthetic v7 write failure');}};
     await assert.rejects(new OrderStore(broken,randomUUID).initialize());assert.equal(db.prepare('PRAGMA user_version').get().user_version,6);assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'catalog_products%'").get().n,0);assert.deepEqual(db.prepare('SELECT * FROM app_state').all(),before);
     await new OrderStore(p,randomUUID).initialize();assert.equal(db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);

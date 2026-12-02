@@ -1,3 +1,5 @@
+import { currencyContext, assertPaymentCurrency, captureCurrencyDraft, evaluateCurrencyOrder, supportedCurrency } from '../domain/currencyOrder.ts';
+import { moneyFromMinor, moneyInputText } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
 import { mergeQuotaEvidence, validateQuotaBackup } from './quota.ts';
 import { validProductValues } from '../domain/catalog.ts';
@@ -34,7 +36,7 @@ export async function createSchema(db: DatabasePort, version = SCHEMA_VERSION, e
   // Reference DBs only: the observed early-v3 release had the UPDATE guard,
   // before INSERT/DELETE guards were added to the source of already-applied v3.
   // v4/v5 repair note_snapshot; v6 adds backup metadata, not these guards.
-  if (legacyNoticeGuards && version >= 3) {
+  if (legacyNoticeGuards && version >= 3 && version < 13) {
     await db.exec('DROP TRIGGER locked_notice_preferences_insert; DROP TRIGGER locked_notice_preferences_delete;');
   }
 }
@@ -141,7 +143,7 @@ export async function validateDataAsync(data: BackupData, sha256: PaymentLinkSha
     await validateBackupPaymentLinks(data, sha256);
     return summary;
   } catch (error) {
-    if (error instanceof DomainError) throw error;
+    if (error instanceof DomainError && !['currency_data','currency_unavailable'].includes(error.code)) throw error;
     return failBackup('備份收款快照不一致。');
   }
 }
@@ -173,12 +175,17 @@ function validateStructure(data: BackupData): BackupSummary {
   for (const item of data.order_items) { const key=String(item.order_id); const group=itemsByOrder.get(key) ?? []; group.push(item); itemsByOrder.set(key,group); }
   const ledgerByOrder = new Map(data.creation_ledger.map(l => [l.order_id,l]));
   for (const order of data.orders) {
-    if (order.currency !== 'HKD') failBackup('備份訂單幣種不支援。');
+    if(![order.subtotal_cents,order.discount_cents,order.shipping_cents,order.total_cents].every(integer) || (order.refunded_amount_cents!==null && !integer(order.refunded_amount_cents))) failBackup('備份訂單金額校驗失敗。');
+    const currency=currencyContext(order);
+    const snapshot=data.order_payment_snapshots.find(p=>p.order_id===order.id);
+    assertPaymentCurrency(snapshot?.kind,currency.currency);
     const items = (itemsByOrder.get(String(order.id)) ?? []).sort((a,b) => Number(a.position)-Number(b.position));
     const ledger = ledgerByOrder.get(order.id);
     if (!ledger || !integer(ledger.allocated_number) || Number(ledger.allocated_number) < 1 || order.order_number !== `OM-${String(ledger.allocated_number).padStart(6,'0')}` || items.some((item,i) => item.position !== i || item.line_total_cents !== Number(item.unit_price_cents) * Number(item.quantity))) failBackup('備份訂單編號、建立記錄或商品順序不一致。');
     const detail = { order: order as unknown as Order, items: items as unknown as OrderItem[], history: [], payment: null } satisfies OrderDetail;
-    const calculated = evaluate(toInput(detail));
+    const calculated = currency.currency==='HKD' ? evaluate(toInput(detail)) : evaluateCurrencyOrder({version:3,...currency,input:{buyer:String(order.buyer_identifier),note:String(order.note),shipping:detail.order.shipping_method,
+      shippingFee:moneyInputText(moneyFromMinor(currency.currency,Number(order.shipping_cents))),discount:moneyInputText(moneyFromMinor(currency.currency,Number(order.discount_cents))),
+      items:items.map(item=>({id:String(item.id),name:String(item.name_snapshot),quantity:String(item.quantity),price:moneyInputText(moneyFromMinor(currency.currency,Number(item.unit_price_cents)))}))}});
     if (calculated.total !== order.total_cents || calculated.subtotal !== order.subtotal_cents || calculated.shipping !== order.shipping_cents || calculated.discount !== order.discount_cents) failBackup('備份訂單金額校驗失敗。');
   }
   const assets = new Map(data.payment_assets.map(asset => [asset.id, asset]));
@@ -190,7 +197,9 @@ function validateStructure(data: BackupData): BackupSummary {
   }
   for (const row of [...data.payment_methods, ...data.order_payment_snapshots]) if (row.kind !== 'payment_link') checkPaymentAsset(paymentPayload(row));
   for (const row of data.drafts) {
-    const draft = JSON.parse(String(row.payload)); exactKeys(draft, ['version','input']);
+    const draft = JSON.parse(String(row.payload));
+    if (draft.version===3) { captureCurrencyDraft(draft,String(row.shop_id)); continue; }
+    exactKeys(draft, ['version','input']);
     if (draft.version === 2) continue; // Fully checked by awaited validateBackupPaymentLinks.
     if (draft.version !== 1 || !draft.input || !Array.isArray(draft.input.items) || draft.input.items.length > 20) failBackup('備份草稿格式不支援。');
     exactKeys(draft.input, ['buyer','items','shipping','shippingFee','discount','note','payment','paymentChosen']);
@@ -206,6 +215,9 @@ function validateStructure(data: BackupData): BackupSummary {
       checkPaymentAsset(payment);
     }
   }
+  supportedCurrency(shop.default_currency ?? 'HKD');
+  if(shop.currency_revision!==undefined && (!integer(shop.currency_revision) || Number(shop.currency_revision)<1)) failBackup('備份訂單金額校驗失敗。');
+  for (const product of data.catalog_products) supportedCurrency(product.currency ?? 'HKD');
   for (const product of data.catalog_products) if (!validProductValues(product.name,product.unit_price_cents) || !Number.isSafeInteger(product.revision) || Number(product.revision) < 1) failBackup('備份常用商品名稱或單價無效。');
   for (const row of data.notice_preferences) if (![0,1].includes(Number(row.hide_branding))) failBackup('備份通知署名設定無效。');
   for (const row of data.notice_files) if (!['','Made with OrderMori'].includes(String(row.branding))) failBackup('備份通知署名資料無效。');
@@ -233,6 +245,11 @@ export async function migrateInspected(db: DatabasePort) {
 // inside the same transaction. This allows insertion of already-paid history.
 // Rollback restores both schema and old data, including counter/lock triggers.
 export async function replaceData(db: DatabasePort, imported: BackupData, generation: string, id: string, now: string, afterRows?: () => Promise<void>, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256) {
+  assertProductionRestoreData(imported);
+  return replaceCurrencyData(db,imported,generation,id,now,afterRows,sha256);
+}
+// Explicit data interface; not used by the native production restore surface.
+export async function replaceCurrencyData(db: DatabasePort, imported: BackupData, generation: string, id: string, now: string, afterRows?: () => Promise<void>, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256) {
   if (!/^[a-f0-9-]{36}$/.test(generation)) failBackup('還原暫存目錄無效。');
   // Capture the candidate before awaiting crypto; caller mutation cannot change
   // an already-checked import between validation and replacement.
@@ -267,4 +284,11 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
     }
     throw error;
   }
+}
+
+export function assertProductionRestoreData(data: BackupData) {
+  try {
+    if(data.orders.some(o=>currencyContext(o).currency!=='HKD') || data.catalog_products.some(p=>(p.currency??'HKD')!=='HKD') ||
+      data.shops.some(s=>(s.default_currency??'HKD')!=='HKD') || data.drafts.some(d=>{const p=JSON.parse(String(d.payload));return p.version===3 && p.currency!=='HKD';})) throw new Error('Unsupported restore currency');
+  } catch { failBackup('備份訂單幣種不支援。'); }
 }

@@ -1,3 +1,4 @@
+import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -266,16 +267,17 @@ test('v1 database migration preserves real rows, counter, legacy draft and no-pa
     db.prepare(`INSERT INTO orders(id,shop_id,order_number,creation_request_id,buyer_identifier,shop_name_snapshot,shop_description_snapshot,order_status,payment_status,fulfillment_status,shipping_method,subtotal_cents,discount_cents,shipping_cents,total_cents,note,created_at,updated_at)
       VALUES('legacy-order','legacy-shop','OM-000001','legacy-request','@synthetic_legacy','合成舊店舖','','active','unpaid','pending','included',11700,0,0,11700,'保留備註',?,?)`).run(now, now);
     db.prepare('INSERT INTO drafts(id,shop_id,request_id,payload,is_active,updated_at) VALUES(1,?,?,?,1,?)').run('legacy-shop', 'legacy-draft', JSON.stringify({ version: 1, input: { ...blankInput('legacy-item'), note: '保留草稿' } }), now);
+    db.exec("INSERT INTO order_items VALUES('legacy-line','legacy-order','legacy-shop',0,'Synthetic item',1,11700,11700)");
     const original = db.prepare('SELECT * FROM orders').get();
     current = await setup(path, db);
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-    assert.deepEqual(db.prepare('SELECT * FROM orders').get(), original);
+    assertLegacyValues(db.prepare('SELECT * FROM orders').get(), original);
     assert.equal((await current.store.openDraft()).input.note, '保留草稿');
     assert.equal((await current.store.openDraft()).input.payment, undefined);
     assert.equal((await current.store.getHome()).createdCount, 1);
     assert.equal((await current.store.getOrder('legacy-order')).payment, null);
     await method(current.store); db.close(); current = await setup(path); db = current.db;
-    assert.deepEqual(db.prepare('SELECT * FROM orders').get(), original);
+    assertLegacyValues(db.prepare('SELECT * FROM orders').get(), original);
     assert.equal((await current.store.getPaymentSettings()).methods.length, 1);
     assert.equal((await current.store.getHome()).createdCount, 1);
   } finally { db?.close(); rmSync(folder, { recursive: true, force: true }); }

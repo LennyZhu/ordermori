@@ -1,3 +1,4 @@
+import { assertHkdRecord } from './currencyOrder.ts';
 import { isNoticeLocale, noticeCopy, noticeShippingText } from './noticeCopy.ts';
 import type { NoticeLocale } from './noticeCopy.ts';
 import { DomainError, countChars, editable, financialProtectionMessage } from './model.ts';
@@ -68,6 +69,7 @@ export function noticeProblems(context: NoticeContext): string[] {
   return problems;
 }
 export function buildNotice(context: NoticeContext): NoticeDocument {
+  assertHkdRecord(context.detail.order);
   return isLegacyNoticeContext(context) ? buildLegacyNotice(context) : buildLinkNotice(context);
 }
 function isLegacyNoticeContext(context: NoticeContext): context is LegacyNoticeContext { return context.detail.payment?.kind !== 'payment_link'; }

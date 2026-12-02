@@ -9,7 +9,7 @@ import { databasePort, snapshotDatabase } from './native';
 import { businessMediaRoot } from './mediaRoot';
 import { CHUNK, copyEntry, failBackup, inspectArchive, LIMITS, textSource, writeArchive } from '../backup/archive';
 import type { ByteSource } from '../backup/archive';
-import { checkSchema, mediaReferences, migrateInspected, readBackupData, replaceData, validateDataAsync } from '../backup/data';
+import { assertProductionRestoreData, checkSchema, mediaReferences, migrateInspected, readBackupData, replaceData, validateDataAsync } from '../backup/data';
 import { paymentLinkRuntime } from './paymentLinkCrypto';
 import type { BackupData, BackupSummary, MediaRef } from '../backup/data';
 import { parseManifest, verifySummary } from '../backup/manifest';
@@ -163,7 +163,9 @@ export async function restoreBackup(store: OrderStore, preview: BackupPreview) {
   // remains untouched. A committed DB is the sole authoritative root pointer.
   try {
     await store.maintenance(async db => {
-      const data = await loadData(candidate.dir,candidate.manifest), refs = mediaReferences(data);
+      const data = await loadData(candidate.dir,candidate.manifest);
+      assertProductionRestoreData(data);
+      const refs = mediaReferences(data);
       diskSpace(refs.reduce((n,r) => n+r.size,0) + 2*LIMITS.database);
       await target.create({intermediates:true});
       for (const ref of refs) await copyBytes(sourceOf(new File(candidate.dir,'media',ref.path)),new File(target,ref.path));

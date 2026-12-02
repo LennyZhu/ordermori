@@ -1,3 +1,4 @@
+import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import test from 'node:test';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -225,7 +226,7 @@ for (const version of [10, 11]) {
         await migrateInspected(adapter);
         const trusted = await readBackupData(adapter);
         verifySummary(parsed, validateData(trusted));
-        assert.deepEqual(trusted.orders, valid.orders);
+        assertLegacyValues(trusted.orders, valid.orders);
         const generation = randomUUID();
         const targetData = await readBackupData(target.adapter);
         for (const ref of mediaReferences(targetData)) {
@@ -299,18 +300,18 @@ test('a pre-existing inconsistent active v10 history survives upgrade and still 
     assert.equal(active.db.prepare('PRAGMA user_version').get().user_version, 10);
     await active.store.initialize();
     assert.equal(active.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-    assert.deepEqual(await active.store.getOrder(id), before);
+    assertLegacyValues(await active.store.getOrder(id), before);
     await assert.rejects(readBackupData(active.adapter), financialLockError);
     const replacement = await readBackupData(source.adapter);
     await assert.rejects(active.store.maintenance(db => replaceData(db, replacement, randomUUID(), randomUUID(), now)), financialLockError);
-    assert.deepEqual(await active.store.getOrder(id), before);
+    assertLegacyValues(await active.store.getOrder(id), before);
 
     assert.equal(editable(before.order), false);
     await assert.rejects(active.store.updateOrder(id, before.order.revision, toInput(before)), { code: 'locked' });
     assert.throws(() => active.db.prepare('DELETE FROM order_payment_snapshots WHERE order_id=?').run(id), /snapshot is locked/);
     assert.equal(before.financialState, 'inconsistent');
     await assert.rejects(active.store.changeStatus(id, before.order.revision, 'mark_paid', ''), { code: 'locked', message: financialProtectionMessage });
-    assert.deepEqual(await active.store.getOrder(id), before);
+    assertLegacyValues(await active.store.getOrder(id), before);
   } finally { active.db.close(); source.cleanup(); }
 });
 
@@ -344,7 +345,7 @@ test('active v10 rows with missing financial locks stay readable after upgrade b
     const original = tables.map(snapshot);
     await active.store.initialize();
     assert.equal(active.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-    assert.deepEqual(tables.map(snapshot), original);
+    assertLegacyValues(tables.map(snapshot), original);
     assert.equal(await checkSchema(active.adapter, reference), SCHEMA_VERSION);
     await assert.rejects(readBackupData(active.adapter), financialLockError);
     active.db.exec('PRAGMA query_only=OFF');
@@ -378,7 +379,7 @@ test('active v10 rows with missing financial locks stay readable after upgrade b
       assert.equal(editable(detail.order, detail.financialState), false);
       assert.deepEqual(await active.store.getOrder(id), detail);
     }
-    assert.deepEqual(tables.map(snapshot), original);
+    assertLegacyValues(tables.map(snapshot), original);
   } finally { active.db.close(); }
 });
 

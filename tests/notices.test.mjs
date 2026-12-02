@@ -1,3 +1,4 @@
+import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -184,7 +185,7 @@ test('real v2 SQLite data migrates forward and persists preferences/files across
   const folder = mkdtempSync(join(tmpdir(), 'ordermori-notice-migrate-')); let current;
   try {
     const path = join(folder, 'test.sqlite'); const db = new DatabaseSync(path); db.exec(MIGRATIONS[0].sql); db.exec(MIGRATIONS[1].sql); db.exec('PRAGMA user_version=2');
-    db.exec("INSERT INTO shops VALUES('old-shop','舊店名','舊簡介','2026-01-01'); INSERT INTO app_state(id,profile_id,active_shop_id,created_count,order_number_seq) VALUES(1,'old-profile','old-shop',1,1)");
+    db.exec("INSERT INTO shops(id,name,description,updated_at) VALUES('old-shop','舊店名','舊簡介','2026-01-01'); INSERT INTO app_state(id,profile_id,active_shop_id,created_count,order_number_seq) VALUES(1,'old-profile','old-shop',1,1)");
     db.prepare(`INSERT INTO orders(id,shop_id,order_number,creation_request_id,buyer_identifier,shop_name_snapshot,shop_description_snapshot,order_status,payment_status,fulfillment_status,shipping_method,subtotal_cents,discount_cents,shipping_cents,total_cents,note,created_at,updated_at)
       VALUES('old-order','old-shop','OM-000001','old-request','@synthetic','舊店名','舊簡介','active','unpaid','pending','sf_collect',3900,0,0,3900,'舊備註',?,?)`).run(date, date);
     db.exec("INSERT INTO order_items VALUES('old-item','old-order','old-shop',0,'舊商品',1,3900,3900)");
@@ -194,11 +195,11 @@ test('real v2 SQLite data migrates forward and persists preferences/files across
     const oldRows = Object.fromEntries(['orders','order_items','payment_methods','order_payment_snapshots','app_state'].map((table) => [table, db.prepare(`SELECT * FROM ${table}`).all()]));
     db.close(); current = await fixture(path);
     assert.equal(current.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-    for (const [table, rows] of Object.entries(oldRows)) assert.deepEqual(current.db.prepare(`SELECT * FROM ${table}`).all(), rows);
+    for (const [table, rows] of Object.entries(oldRows)) assertLegacyValues(current.db.prepare(`SELECT * FROM ${table}`).all(), rows);
     await current.store.saveNoticePreferences('old-order', 1, 0, { template: 'soft', includeNote: false });
     const document = buildNotice(await current.store.getNoticeContext('old-order')); await current.store.recordNoticeFile(record(document), noticeSourceKey(document));
     current.db.close(); current = await fixture(path); assert.equal((await current.store.getNoticeContext('old-order')).preferences.template, 'soft'); assert.equal((await current.store.listNoticeFiles('old-order')).length, 1);
-    for (const [table, rows] of Object.entries(oldRows)) assert.deepEqual(current.db.prepare(`SELECT * FROM ${table}`).all(), rows);
+    for (const [table, rows] of Object.entries(oldRows)) assertLegacyValues(current.db.prepare(`SELECT * FROM ${table}`).all(), rows);
   } finally { current?.db.close(); rmSync(folder, { recursive: true, force: true }); }
 });
 

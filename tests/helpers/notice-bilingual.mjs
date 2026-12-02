@@ -9,7 +9,7 @@ export const port=db=>({exec:async sql=>db.exec(sql),run:async(sql,p=[])=>db.pre
 export async function fixture(version=SCHEMA_VERSION,legacy=false,path=':memory:') {
   const db=new DatabaseSync(path),adapter=port(db);db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
   await createSchema(adapter,version,legacy,false,legacy);
-  db.prepare('INSERT INTO shops VALUES(?,?,?,?)').run('synthetic-shop','小滿手作','Far',DATE);
+  db.prepare('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)').run('synthetic-shop','小滿手作','Far',DATE);
   db.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('synthetic-profile','synthetic-shop');
   let sequence=0;const newId=()=>`00000000-0000-4000-8000-${String(++sequence).padStart(12,'0')}`;
   return {db,adapter,newId,version,store:new OrderStore(adapter,newId,()=>DATE,async()=> 'available')};

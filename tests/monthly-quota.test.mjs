@@ -1,3 +1,4 @@
+import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import { SCHEMA_VERSION } from '../src/data/migrations.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -103,7 +104,7 @@ test('v6/v7/v8 lifetime-ten databases migrate once, preserve every old row and g
   for(const version of [6,7,8]){const f=await legacyFixture(version,true);try{
     for(let i=0;i<10;i++)await legacyOrder(f);const tables=['shops','app_state','orders','order_items','creation_ledger','drafts','status_history','payment_methods','order_payment_snapshots','notice_files'];
     const rows=()=>Object.fromEntries(tables.map(t=>[t,f.db.prepare(`SELECT * FROM ${t}`).all()]));const before=rows();await f.store.initialize();await f.store.initialize();
-    assert.deepEqual(rows(),before);assert.equal((await f.store.getQuota()).used,0);assert.equal((await f.store.getHome()).createdCount,10);
+    assertLegacyValues(rows(),before);assert.equal((await f.store.getQuota()).used,0);assert.equal((await f.store.getHome()).createdCount,10);
     assert.equal(f.db.prepare('SELECT count(*) n FROM quota_events WHERE period IS NULL').get().n,10);
     for(let n=0;n<15;n++){const draft=await f.store.openDraft();await f.store.createOrder(draft.requestId,input());}
     assert.equal((await f.store.getQuota()).used,15);assert.equal((await f.store.getHome()).createdCount,25);

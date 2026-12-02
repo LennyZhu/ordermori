@@ -1,3 +1,4 @@
+import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -28,7 +29,7 @@ const input = payment => ({ ...blankInput('synthetic-item'), buyer: 'Synthetic b
 const url = 'https://checkout.example.invalid:8443/pay?sig=synthetic+%2B%25&n=1&n=2#synthetic-token';
 const dataRows = db => Object.fromEntries(TABLES.map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
 const schema = db => db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name').all();
-async function fixture(version = 12, disk = false) {
+async function fixture(version = 13, disk = false) {
   const dir = disk ? mkdtempSync(join(tmpdir(), 'ordermori-a2-')) : null;
   const f = await legacyFixture(version, false, dir ? join(dir, 'live.sqlite') : ':memory:');
   f.clock = 0; f.digestHook = null;
@@ -59,7 +60,7 @@ test('[SQLite] empty initialization installs v12, all constraints, indexes and d
   const f = await fixture();
   try {
     await f.store.initialize();
-    assert.equal(await checkSchema(f.adapter, reference), 12);
+    assert.equal(await checkSchema(f.adapter, reference), 13);
     assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.equal(f.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     const names = schema(f.db).filter(row => row.type === 'trigger').map(row => row.name);
@@ -77,8 +78,8 @@ for (const version of [10, 11]) {
       await f.store.changeStatus(id, 2, 'correct_payment', 'Synthetic correction');
       const before = dataRows(f.db), assetSchema = schema(f.db).filter(row => row.tbl_name === 'payment_assets');
       await f.store.initialize(); await f.store.initialize();
-      assert.equal(await checkSchema(f.adapter, reference), 12);
-      assert.deepEqual(dataRows(f.db), before);
+      assert.equal(await checkSchema(f.adapter, reference), 13);
+      assertLegacyValues(dataRows(f.db), before);
       if (version === 11) assert.deepEqual(schema(f.db).filter(row => row.tbl_name === 'payment_assets'), assetSchema);
       const detail = await f.store.getOrder(id);
       assert.equal(detail.financialState, 'locked'); assert.equal(detail.order.payment_status, 'unpaid');
@@ -94,7 +95,7 @@ for (const version of [10, 11]) {
       const broken = { ...f.adapter, exec: async sql => { await f.adapter.exec(sql); if (sql.includes('CREATE TEMP TABLE v12_payment_methods')) throw Error('synthetic migration failure'); } };
       await assert.rejects(new OrderStore(broken, f.newId, () => DATE).initialize(), /synthetic migration failure/);
       assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, version);
-      assert.deepEqual(dataRows(f.db), before); assert.deepEqual(schema(f.db), beforeSchema);
+      assertLegacyValues(dataRows(f.db), before); assert.deepEqual(schema(f.db), beforeSchema);
       assert.deepEqual(f.db.prepare('SELECT name FROM sqlite_temp_schema').all(), []);
     } finally { f.close(); }
   });
@@ -106,7 +107,7 @@ test('[SQLite] anomalous missing-lock history stays readable after upgrade and e
     for (const [from, to] of [['unpaid','paid'],['paid','unpaid']]) f.db.prepare("INSERT INTO status_history VALUES(?,?,?,'payment',?,?,?,?)")
       .run(randomUUID(), id, row.shop_id, from, to, 'Synthetic legacy evidence', DATE);
     const before = dataRows(f.db); await f.store.initialize();
-    assert.deepEqual(dataRows(f.db), before);
+    assertLegacyValues(dataRows(f.db), before);
     const detail = await f.store.getOrder(id); assert.equal(detail.financialState, 'inconsistent');
     await assert.rejects(f.store.updateOrder(id, 1, input()), { code: 'locked', message: financialProtectionMessage });
     await assert.rejects(f.store.changeStatus(id, 1, 'mark_paid', ''), { code: 'locked' });
@@ -140,7 +141,8 @@ test('[SQLite] locked order without a snapshot rejects direct SQL insertion of a
 test('[SQLite] review ignores client totals and only an explicit fresh review can confirm a replacement URL',async()=>{
   const f=await fixture();try{
     const saved=await create(f),value=input({...saved.payment,paymentUrl:url+'&replaced=1'});
-    const opts=await authorize(f,{orderId:saved.id,revision:1},{...value,totalMinor:1,currency:'JPY',minorUnitDigits:0});
+    await assert.rejects(f.store.preparePaymentLinkReview({orderId:saved.id,revision:1},{...value,totalMinor:1,currency:'JPY',minorUnitDigits:0}),{code:'currency_data'});
+    const opts=await authorize(f,{orderId:saved.id,revision:1},{...value,totalMinor:1});
     await f.store.updateOrder(saved.id,1,value,opts);
     const after=await f.store.getStoredOrder(saved.id);
     assert.equal(after.payment.confirmation.totalMinor,2468);assert.equal(after.payment.confirmation.currency,'HKD');
@@ -161,7 +163,7 @@ test('[SQLite] repository is unique, scoped, revisioned, exact and invisible to 
     const changed = await f.store.savePaymentLinkMethod({ serviceName: 'Other', accountName: 'Payee', confirmed: true }, 1);
     assert.equal(changed.confirmed, false); assert.equal(changed.confirmedAt, null); assert.equal(changed.revision, 2);
     assert.equal(f.db.prepare("SELECT count(*) n FROM payment_methods WHERE kind='payment_link'").get().n, 1);
-    f.db.prepare('INSERT INTO shops VALUES(?,?,?,?)').run('other-shop','Synthetic other','',DATE);
+    f.db.prepare('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)').run('other-shop','Synthetic other','',DATE);
     f.db.prepare('UPDATE app_state SET active_shop_id=?').run('other-shop');
     assert.equal(await f.store.getPaymentLinkMethod(), null);
     await assert.rejects(f.store.preparePaymentLinkReview({ requestId: 'wrong' }, input(paymentLinkSnapshotOfMethod(method))));
@@ -178,7 +180,7 @@ test('[SQLite] default insert/update, method type changes, cross-shop defaults a
     const bank = (await f.store.getPaymentSettings()).methods[0]; await f.store.setDefaultPaymentMethod(bank.methodId);
     assert.throws(() => f.db.prepare('UPDATE shop_payment_defaults SET method_id=?').run(method.methodId), /cannot be default/);
     assert.throws(() => f.db.prepare("UPDATE payment_methods SET kind='payment_link',payload=? WHERE id=?").run(JSON.stringify(method), bank.methodId), /cannot be default/);
-    f.db.prepare('INSERT INTO shops VALUES(?,?,?,?)').run('other-shop','Synthetic other','',DATE);
+    f.db.prepare('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)').run('other-shop','Synthetic other','',DATE);
     assert.throws(() => f.db.prepare('INSERT INTO shop_payment_defaults VALUES(?,?)').run('other-shop',bank.methodId), /FOREIGN KEY/);
     assert.throws(() => f.db.prepare('UPDATE payment_methods SET qr_asset_id=? WHERE id=?').run('image',method.methodId), /CHECK/);
     assert.throws(() => f.db.prepare('UPDATE payment_methods SET payload=? WHERE id=?').run(JSON.stringify({ ...method, paymentUrl: url }),method.methodId), /CHECK/);
@@ -401,12 +403,12 @@ async function inspectZip(bytes, folder, digest=sha256) {
 }
 for(const version of [10,11,12]){
   test(`[ZIP] actual v${version} archive validates, upgrades and atomically restores to v12`,async()=>{
-    const f=await fixture(version,true),target=await fixture(12,true);try{
+    const f=await fixture(version,true),target=await fixture(13,true);try{
       const saved=version===12?await create(f):{id:await legacyOrder(f)};
       if(version===12){const draft=await f.store.openDataDraft(),method=await f.store.getPaymentLinkMethod();await f.store.savePaymentLinkDraft(draft.requestId,1,{...input(),payment:linkDraftSelection(method,'https://')});}
       const bytes=await pack(f),data=await inspectZip(bytes,target.dir);
       await target.store.maintenance(db=>replaceData(db,data,randomUUID(),randomUUID(),DATE,undefined,sha256));
-      assert.equal(target.db.prepare('PRAGMA user_version').get().user_version,12);
+      assert.equal(target.db.prepare('PRAGMA user_version').get().user_version,13);
       assert.deepEqual(target.db.prepare('SELECT payload FROM order_payment_snapshots WHERE order_id=?').get(saved.id),f.db.prepare('SELECT payload FROM order_payment_snapshots WHERE order_id=?').get(saved.id));
       if(version===12){assert.equal((await target.store.getStoredOrder(saved.id)).payment.paymentUrl,url);assert.equal((await target.store.openDataDraft()).input.payment.paymentUrl,'https://');}
     }finally{f.close();target.close();}
@@ -414,7 +416,7 @@ for(const version of [10,11,12]){
 }
 for(const defect of ['url','hash','unknown','method','schema']){
   test(`[ZIP] actual archive with ${defect} defect passes file hashes but is rejected before target replacement`,async()=>{
-    const f=await fixture(12,true),target=await fixture(12,true);try{
+    const f=await fixture(12,true),target=await fixture(13,true);try{
       await create(f);const before=dataRows(target.db);const sentinel=join(target.dir,'media-sentinel');writeFileSync(sentinel,'unchanged-media');
       const bytes=await pack(f,db=>{
         if(defect==='schema'){db.exec('DROP TRIGGER locked_payment_update');return;}
@@ -492,7 +494,7 @@ test('[SQLite backup] link orders charge the same Free quota and restoring an ea
 });
 test('[SQLite] unsupported schema is rejected and the previous release has a v11 maximum in its committed source',async()=>{
   const f=await fixture();try{
-    f.db.exec('PRAGMA user_version=13');await assert.rejects(checkSchema(f.adapter,reference),{code:'backup'});
+    f.db.exec('PRAGMA user_version=14');await assert.rejects(checkSchema(f.adapter,reference),{code:'backup'});
     f.db.exec('PRAGMA query_only=OFF');
     await assert.rejects(f.store.initialize(),{code:'version'});
     const released=execFileSync('git',['show','v1.1.0:src/data/migrations.ts'],{encoding:'utf8'});

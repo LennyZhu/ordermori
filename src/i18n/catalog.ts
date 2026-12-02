@@ -1,5 +1,8 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  { id: 'currencyData', zh: '幣種或金額資料不一致，未變更任何資料。', en: 'Currency or amount data is inconsistent. Nothing was changed.' },
+  { id: 'currencyUnavailable', zh: '此版本頁面暫未支援此幣種，請保留資料並稍後重試。', en: 'This page does not support this currency yet. Keep your data and try again later.' },
+  { id: 'currencyMigration', zh: '資料無法安全升級，原有資料未變更。請保留備份並聯絡支援。', en: 'Data could not be upgraded safely. Existing data was not changed. Keep a backup and contact support.' },
   { id: 'noticeBlockedPaid', zh: '此訂單已付款，不能製作新的付款通知。', en: 'This order has been paid. A new payment notice is unavailable.' },
   { id: 'noticeBlockedRefunded', zh: '此訂單已退款，不能製作新的付款通知。', en: 'This order has been refunded. A new payment notice is unavailable.' },
   { id: 'noticeBlockedTitle', zh: '暫時無法製作付款通知', en: 'Payment notice unavailable' },

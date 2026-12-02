@@ -17,6 +17,7 @@ export interface OrderInput {
 export interface Shop { id: string; name: string; description: string; updated_at: string }
 export interface Draft { requestId: string; shopId: string; editSeq: number; input: OrderInput }
 export interface Order {
+  currency?: import('./staged/currency.ts').CurrencyCode; minor_unit_digits?: 0 | 2;
   id: string; shop_id: string; order_number: string; creation_request_id: string;
   buyer_identifier: string; shop_name_snapshot: string; shop_description_snapshot: string;
   order_status: OrderStatus; payment_status: PaymentStatus; fulfillment_status: FulfillmentStatus;
@@ -175,6 +176,10 @@ export function transition(order: Order, action: Action, reason: string, now: st
 }
 export function toInput(detail: OrderDetail): OrderInput {
   const o = detail.order;
+  // Keep this legacy adapter independent from the currency input adapter.
+  if ((o.currency !== undefined && o.currency !== 'HKD') || (o.minor_unit_digits !== undefined && o.minor_unit_digits !== 2)) {
+    throw new DomainError('currency_unavailable', '此版本頁面暫未支援此幣種，請保留資料並稍後重試。');
+  }
   const decimal = (cents: number) => `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
   return { buyer: o.buyer_identifier, shipping: o.shipping_method, shippingFee: decimal(o.shipping_cents),
     discount: decimal(o.discount_cents), note: o.note, payment: detail.payment,

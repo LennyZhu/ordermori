@@ -1,3 +1,4 @@
+import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -28,14 +29,15 @@ async function historical(path=':memory:',brokenV4=false){
   // v3 fixture, then shipped v4/v5/v6 on the existing database.
   for(const migration of MIGRATIONS.filter(m=>m.version<=2)){db.exec(migration.sql);db.exec(`PRAGMA user_version=${migration.version}`);}
   db.exec(historicalV3);db.exec(`PRAGMA user_version=${brokenV4?4:3}`);
-  db.exec("INSERT INTO shops VALUES('synthetic-shop','合成舊店舖','','2026-01-01'); INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,'synthetic-profile','synthetic-shop')");
-  const store=new OrderStore(port(db),randomUUID,()=> '2026-01-01T00:00:00.000Z');await store.initialize();return {db,store};
+  db.exec("INSERT INTO shops(id,name,description,updated_at) VALUES('synthetic-shop','合成舊店舖','','2026-01-01'); INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,'synthetic-profile','synthetic-shop')");
+  const store=new OrderStore(port(db),randomUUID,()=> '2026-01-01T00:00:00.000Z');
+  db.exec('BEGIN IMMEDIATE');try {for(const m of MIGRATIONS.filter(m=>m.version>3 && m.version<=12 && !(brokenV4 && m.version===4))){await m.prepare?.(port(db));if(m.sql.trim())db.exec(m.sql);db.exec(`PRAGMA user_version=${m.version}`);}db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}return {db,store};
 }
 
 test('independent historical v1 -> current fixture reproduces the exact observed preference table and original guard set',async()=>{
   for(const broken of [false,true]){
     const {db}=await historical(':memory:',broken);try{
-      const before=metadata(db),reports=[];assert.equal(await checkSchema(port(db),reference,r=>reports.push(r)),SCHEMA_VERSION);
+      const before=metadata(db),reports=[];assert.equal(await checkSchema(port(db),reference,r=>reports.push(r)),12);
       const guards=before.filter(o=>o.type==='trigger'&&o.tbl_name==='notice_preferences');assert.deepEqual(guards.map(g=>g.name),['locked_notice_preferences']);
       const table=before.find(o=>o.name==='notice_preferences');
       assert.match(norm(table.sql),/include_note INTEGER NOT NULL CHECK\(include_note IN \(0,1\)\), revision INTEGER NOT NULL CHECK\(revision>0\), note_snapshot TEXT NOT NULL DEFAULT '', output_locale TEXT NOT NULL DEFAULT 'zh-HK' CHECK\(output_locale IN \('zh-HK','en'\)\), hide_branding INTEGER NOT NULL DEFAULT 0 CHECK\(hide_branding IN \(0,1\)\), FOREIGN KEY/);
@@ -102,10 +104,10 @@ test('real WAL backup of historical schema passes the shared export/import guard
     const zipped=Buffer.concat(chunks),entries=await inspectArchive(source(zipped)),out=[];
     await copyEntry(source(zipped),entries.find(e=>e.path==='data.sqlite'),{write:async b=>{out.push(Buffer.from(b));}});writeFileSync(join(dir,'import.sqlite'),Buffer.concat(out));
     const imported=new DatabaseSync(join(dir,'import.sqlite'));try{
-      assert.equal(await checkSchema(port(imported),reference),SCHEMA_VERSION);const data=await readBackupData(port(imported));
+      assert.equal(await checkSchema(port(imported),reference),12);await migrateInspected(port(imported));const data=await readBackupData(port(imported));
       const targetStore=new OrderStore(port(target),randomUUID);await targetStore.initialize();
       await targetStore.maintenance(db=>replaceData(db,data,randomUUID(),randomUUID(),'2026-01-01T00:00:00.000Z'));
-      const restored=await readBackupData(port(target));assert.deepEqual(restored.orders,before.orders);assert.deepEqual(restored.order_payment_snapshots,before.order_payment_snapshots);assert.deepEqual(restored.notice_preferences,before.notice_preferences);
+      const restored=await readBackupData(port(target));assertLegacyValues(restored.orders,before.orders);assert.deepEqual(restored.order_payment_snapshots,before.order_payment_snapshots);assert.deepEqual(restored.notice_preferences,before.notice_preferences);
       assert.equal(await checkSchema(port(target),reference),SCHEMA_VERSION); // Fresh target keeps all three guards.
       assert.equal(metadata(target).filter(o=>o.type==='trigger'&&o.tbl_name==='notice_preferences').length,3);
       assert.deepEqual(await readBackupData(port(db)),before);
@@ -175,8 +177,8 @@ test('v10 live and inspection-copy paths preserve every row and converge with th
       assert.deepEqual(metadata(db), metadata(fresh));
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     }
-    assert.deepEqual(rawData(f.db), before);
-    assert.deepEqual(rawData(copy), before);
+    assertLegacyValues(rawData(f.db), before);
+    assertLegacyValues(rawData(copy), before);
     assert.equal((await readBackupData(port(copy))).notice_files.length, 3);
     for (const { id, source } of sources.slice(1)) {
       assert.equal(noticeSourceKey(buildNotice(await f.store.getNoticeContext(id))), source);
@@ -190,7 +192,7 @@ test('v10 live and inspection-copy paths preserve every row and converge with th
     assert.throws(() => f.db.prepare('UPDATE order_payment_snapshots SET payload=payload WHERE order_id=?').run(sources[0].id), /snapshot is locked/);
     assert.throws(() => f.db.prepare('DELETE FROM order_payment_snapshots WHERE order_id=?').run(sources[0].id), /snapshot is locked/);
     assert.throws(() => f.db.prepare('UPDATE payment_assets SET sha256=sha256').run(), /metadata is immutable/);
-    assert.deepEqual(metadata(f.db).filter(row => row.type === 'trigger' && !row.name.startsWith('payment_link_default_')), priorSchema.filter(row => row.type === 'trigger'));
+    assert.deepEqual(metadata(f.db).filter(row => row.type === 'trigger' && !row.name.startsWith('payment_link_default_') && !row.name.startsWith('item_sum_safe_') && !row.name.startsWith('payment_currency_') && row.name!=='order_currency_immutable'), priorSchema.filter(row => row.type === 'trigger'));
     assert.throws(() => f.db.prepare('UPDATE shop_payment_defaults SET method_id=?').run('absent'), /FOREIGN KEY/);
   } finally {
     copy?.close();
@@ -221,7 +223,7 @@ test('v11 failure after table rebuild and data copy rolls back data, schema and 
     assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.equal(f.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     assert.deepEqual(metadata(f.db), schema);
-    assert.deepEqual(rawData(f.db), before);
+    assertLegacyValues(rawData(f.db), before);
     assert.deepEqual(f.db.prepare('SELECT name FROM sqlite_temp_schema').all(), []);
     await f.store.initialize();
     assert.equal(await checkSchema(f.adapter, reference), SCHEMA_VERSION);

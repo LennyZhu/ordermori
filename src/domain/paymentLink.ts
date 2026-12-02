@@ -1,3 +1,4 @@
+import { validateCurrencyPrecision } from './staged/currency.ts';
 import { DomainError, countChars } from './model.ts';
 import type { PaymentKind, PaymentSnapshotV1 } from './payment.ts';
 import { validatePaymentUrl } from './paymentLinkUrl.ts';
@@ -53,9 +54,11 @@ function confirmationTime(confirmed: boolean, value: unknown): string | null {
   return null;
 }
 const positiveInteger = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;
-function context(value: PaymentLinkOrderContext) {
+function context(value: PaymentLinkOrderContext, multi = false) {
   identity(value.requestId);
-  if (!positiveInteger(value.totalMinor) || value.currency !== 'HKD' || value.minorUnitDigits !== 2) invalid();
+  if (!positiveInteger(value.totalMinor)) invalid();
+  if (multi) { try { validateCurrencyPrecision(value.currency,value.minorUnitDigits); } catch { invalid(); } }
+  else if (value.currency !== 'HKD' || value.minorUnitDigits !== 2) invalid();
 }
 function service(value: { shopId: unknown; methodId: unknown; revision: unknown; serviceName: unknown; accountName: unknown }) {
   identity(value.shopId); identity(value.methodId); names(value.serviceName, value.accountName);
@@ -84,7 +87,10 @@ export function paymentLinkSnapshotOfMethod(value: unknown): PaymentLinkSnapshot
 }
 
 export function paymentLinkBindingSource(input: PaymentLinkBindingInput): string {
-  context(input); service(input); validatePaymentUrl(input.paymentUrl);
+  return bindingSource(input, false);
+}
+function bindingSource(input: PaymentLinkBindingInput, multi: boolean): string {
+  context(input, multi); service(input); validatePaymentUrl(input.paymentUrl);
   // Fixed versioned tuple: never log/diagnose this string (it contains the URL).
   return JSON.stringify([1, input.shopId, input.requestId, input.methodId, input.revision,
     input.serviceName, input.accountName, input.paymentUrl, input.totalMinor, input.currency, input.minorUnitDigits]);
@@ -100,8 +106,14 @@ async function digest(source: string, sha256: PaymentLinkSha256) {
 // Builds consistency evidence ONLY. This does not record merchant consent or
 // mint an A2 Store session capability, and must never enable output by itself.
 export async function buildPaymentLinkConfirmation(input: PaymentLinkBindingInput, sha256: PaymentLinkSha256): Promise<PaymentLinkConfirmation> {
+  return buildConfirmation(input, sha256, false);
+}
+export async function buildCurrencyPaymentLinkConfirmation(input: PaymentLinkBindingInput, sha256: PaymentLinkSha256): Promise<PaymentLinkConfirmation> {
+  return buildConfirmation(input, sha256, true);
+}
+async function buildConfirmation(input: PaymentLinkBindingInput, sha256: PaymentLinkSha256, multi: boolean): Promise<PaymentLinkConfirmation> {
   // Capture all fields before yielding, so mutation cannot mix hash and context.
-  const source = paymentLinkBindingSource(input);
+  const source = bindingSource(input, multi);
   const { requestId, totalMinor, currency, minorUnitDigits } = input;
   const sourceHash = await digest(source, sha256);
   return { version: 1, requestId, totalMinor, currency, minorUnitDigits, sourceHash };
@@ -119,9 +131,15 @@ export async function paymentLinkBindingMatches(value: unknown, input: PaymentLi
 // Formal snapshot validation is not a formal-request/financial eligibility gate.
 // Callers must supply the actual order context, not context taken from the payload.
 export async function validatePaymentLinkSnapshot(value: unknown, order: PaymentLinkSnapshotContext, sha256: PaymentLinkSha256): Promise<PaymentLinkSnapshotV2> {
+  return validateSnapshot(value,order,sha256,false);
+}
+export async function validateCurrencyPaymentLinkSnapshot(value: unknown, order: PaymentLinkSnapshotContext, sha256: PaymentLinkSha256): Promise<PaymentLinkSnapshotV2> {
+  return validateSnapshot(value,order,sha256,true);
+}
+async function validateSnapshot(value: unknown, order: PaymentLinkSnapshotContext, sha256: PaymentLinkSha256, multi: boolean): Promise<PaymentLinkSnapshotV2> {
   exact(value, SNAPSHOT_KEYS);
   const { kind, version, methodId, shopId, revision, serviceName, accountName, paymentUrl, qrAssetId, confirmed, confirmedAt, confirmation } = value;
-  identity(methodId); identity(shopId); names(serviceName, accountName); context(order);
+  identity(methodId); identity(shopId); names(serviceName, accountName); context(order,multi);
   if (kind !== 'payment_link' || version !== 2 || shopId !== order.shopId || !positiveInteger(revision) || typeof accountName !== 'string' ||
     typeof paymentUrl !== 'string' || qrAssetId !== null || typeof confirmed !== 'boolean') invalid();
   if (paymentUrl !== '') validatePaymentUrl(paymentUrl);
@@ -135,7 +153,7 @@ export async function validatePaymentLinkSnapshot(value: unknown, order: Payment
   // Do not retain a mutable payload reference across the asynchronous digest.
   exact(confirmation, CONFIRMATION_KEYS);
   const candidate = { ...confirmation };
-  const checked = await buildPaymentLinkConfirmation(bindingInput, sha256);
+  const checked = await buildConfirmation(bindingInput, sha256, multi);
   if (!CONFIRMATION_KEYS.every(key => candidate[key] === checked[key])) invalid();
   return { kind, version, methodId, shopId, revision, serviceName, accountName, paymentUrl, qrAssetId, confirmed, confirmedAt, confirmation: checked };
 }

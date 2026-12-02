@@ -1,7 +1,9 @@
 import { DomainError, countChars, parseCents } from './model.ts';
 import type { OrderInput } from './model.ts';
+import { assertHkdRecord, assertLegacyCurrency } from './currencyOrder.ts';
 
 export interface CatalogProduct {
+  currency?: import('./staged/currency.ts').CurrencyCode;
   id: string; shop_id: string; name: string; unit_price_cents: number;
   revision: number; created_at: string; updated_at: string;
 }
@@ -29,6 +31,8 @@ export function productSlots(input: OrderInput) { return 20 - input.items.length
 // Copy values, not a product ID or a live reference. Every selection gets a new
 // row, including repeat selections. Existing user edits are never coalesced.
 export function appendCatalogProduct(input: OrderInput, product: CatalogProduct, rowId: string): OrderInput {
+  assertHkdRecord(product);
+  assertLegacyCurrency(input);
   if (!validProductValues(product.name,product.unit_price_cents)) throw new DomainError('product_validation','商品資料無效，請重新選擇。');
   if (productSlots(input) <= 0) throw new DomainError('validation','每張訂單最多 20 項商品。');
   if (!rowId || input.items.some(item => item.id === rowId)) throw new DomainError('validation','商品行標識重複，請重試。');

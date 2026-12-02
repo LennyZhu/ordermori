@@ -1,3 +1,4 @@
+import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -20,7 +21,7 @@ function legacyV3(missingColumn, includeNote = false, path = ':memory:') {
     const sql = missingColumn && migration.version === 3 ? migration.sql.replace('note_snapshot TEXT NOT NULL, ', '') : migration.sql; db.exec(sql);
   }
   db.exec('PRAGMA user_version=3');
-  db.exec("INSERT INTO shops VALUES('synthetic-shop','合成店名','Far','2026-01-01'); INSERT INTO app_state(id,profile_id,active_shop_id,created_count,order_number_seq) VALUES(1,'synthetic-profile','synthetic-shop',1,1)");
+  db.exec("INSERT INTO shops(id,name,description,updated_at) VALUES('synthetic-shop','合成店名','Far','2026-01-01'); INSERT INTO app_state(id,profile_id,active_shop_id,created_count,order_number_seq) VALUES(1,'synthetic-profile','synthetic-shop',1,1)");
   db.prepare(`INSERT INTO orders(id,shop_id,order_number,creation_request_id,buyer_identifier,shop_name_snapshot,shop_description_snapshot,order_status,payment_status,fulfillment_status,shipping_method,subtotal_cents,discount_cents,shipping_cents,total_cents,note,created_at,updated_at)
     VALUES('synthetic-order','synthetic-shop','OM-000001','synthetic-request','@synthetic','合成店名','Far','active','unpaid','pending','sf_collect',11700,0,0,11700,'合成未公開備註',?,?)`).run(date,date);
   db.exec("INSERT INTO order_items VALUES('synthetic-item','synthetic-order','synthetic-shop',0,'合成商品',3,3900,11700)");
@@ -45,14 +46,14 @@ test('reproduces v3: default black preview works, first template write fails wit
   try {
     const original = rows(db); assert.equal(buildNotice(await store.getNoticeContext('synthetic-order')).template,'editorial');
     await assert.rejects(store.saveNoticePreferences('synthetic-order',1,0,{ template:'soft',includeNote:false }), (e) => e.stage === 'settings-write' && e.diagnosticCode === 'schema_note_snapshot_missing' && e.schema.schemaVersion === 3);
-    assert.deepEqual(rows(db),original);
+    assertLegacyValues(rows(db),original);
     await store.initialize(); assert.equal(db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);
     assert.ok(db.prepare('PRAGMA table_info(notice_preferences)').all().some((c) => c.name === 'note_snapshot'));
     for (const template of ['soft','editorial','soft','editorial']) {
       const context = await store.getNoticeContext('synthetic-order'); await store.saveNoticePreferences('synthetic-order',1,context.preferences.revision,{ template,includeNote:false });
       assert.equal(buildNotice(await store.getNoticeContext('synthetic-order')).template,template);
     }
-    assert.deepEqual(rows(db),original); assert.equal((await store.getHome()).createdCount,1);
+    assertLegacyValues(rows(db),original); assert.equal((await store.getHome()).createdCount,1);
   } finally { db.close(); }
 });
 
@@ -61,7 +62,7 @@ test('modern v3 and existing legacy consent are preserved; compatibility never p
     const { db, store } = legacyV3(missing,true);
     try {
       const before = rows(db), previous = db.prepare('SELECT * FROM notice_preferences').get();
-      await store.initialize(); await store.initialize(); assert.deepEqual(rows(db),before);
+      await store.initialize(); await store.initialize(); assertLegacyValues(rows(db),before);
       const next = db.prepare('SELECT * FROM notice_preferences').get();
       assert.equal(next.include_note,previous.include_note); assert.equal(next.revision,previous.revision);
       assert.equal(next.note_snapshot,missing ? '' : previous.note_snapshot);
@@ -77,7 +78,7 @@ test('v4 repair failure rolls back and never resets v3 data or historical PNG me
     const before=rows(db), adapter=port(db), exec=adapter.exec;
     adapter.exec=async(s) => { if(s.startsWith('ALTER TABLE notice_preferences')) { db.exec('CREATE TABLE partial_repair(id TEXT)'); throw Error('synthetic IO failure'); } return exec(s); };
     const store=new OrderStore(adapter,()=> 'unused'); await assert.rejects(store.initialize());
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,3); assert.deepEqual(rows(db),before);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,3); assertLegacyValues(rows(db),before);
     assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='partial_repair'").get().n,0);
   } finally { db.close(); }
 });
@@ -168,14 +169,14 @@ test('disk SQLite: incomplete/full v3/v4 -> v5 commits, closes/reopens, and bind
           assert.equal((await store.getNoticeContext('synthetic-order')).preferences.template,template);
         }
         assert.deepEqual(bindings.map((p)=>[p.length,p[2],p[3],p[4],p[5]]),[[6,'soft',0,'',1],[6,'editorial',0,'',2],[6,'soft',0,'',3]]);
-        assert.deepEqual(rows(db),before);
+        assertLegacyValues(rows(db),before);
       } finally { db.close(); }
       db=new DatabaseSync(path);
       try {
         const store=new OrderStore(port(db),()=> 'unused'); await store.initialize();
         assert.deepEqual(await noticeSchemaDiagnostic(port(db)),{schemaVersion:SCHEMA_VERSION,missingColumns:[]});
         const current=await store.getNoticeContext('synthetic-order'); assert.equal(current.preferences.template,'soft'); assert.equal(current.preferences.revision,3);
-        await store.saveNoticePreferences('synthetic-order',1,3,{template:'editorial',includeNote:false}); assert.deepEqual(rows(db),before);
+        await store.saveNoticePreferences('synthetic-order',1,3,{template:'editorial',includeNote:false}); assertLegacyValues(rows(db),before);
         assert.deepEqual(readFileSync(pngPath),priorBytes);
       } finally { db.close(); }
     }
@@ -192,7 +193,7 @@ test('unknown partial v3/v4 missing a base field fails schema-check without rebu
       await assert.rejects(store.initialize(),(e)=>e.stage==='schema-check' && e.diagnosticCode==='notice_schema');
       assert.equal(db.prepare('PRAGMA user_version').get().user_version,version);
       assert.ok(db.prepare('PRAGMA table_info(notice_preferences)').all().some((c)=>c.name==='legacy_revision'));
-      assert.deepEqual(rows(db),before);
+      assertLegacyValues(rows(db),before);
     } finally { db.close(); }
   }
 });
@@ -217,10 +218,10 @@ test('real SQLite settings constraints, read, BEGIN and COMMIT failures carry th
       await assert.rejects(store.saveNoticePreferences('synthetic-order',1,0,{template:'soft',includeNote:false}),
         (e)=>e.stage===expected[0] && e.diagnosticCode===expected[1]);
       if(fault==='begin') db.exec('ROLLBACK');
-      assert.deepEqual(rows(db),before);
+      assertLegacyValues(rows(db),before);
       adapter.first=first; adapter.run=run; adapter.exec=exec;
       for(const template of ['soft','editorial']) { const current=await store.getNoticeContext('synthetic-order'); await store.saveNoticePreferences('synthetic-order',1,current.preferences.revision,{template,includeNote:false}); }
-      assert.deepEqual(rows(db),before);
+      assertLegacyValues(rows(db),before);
     } finally { db.close(); }
   }
 });
@@ -250,7 +251,7 @@ test('reported device shape: user_version 4 missing note_snapshot repairs forwar
       await store.saveNoticePreferences('synthetic-order',1,context.preferences.revision,{template,includeNote:false});
       assert.equal((await store.getNoticeContext('synthetic-order')).preferences.template,template);
     }
-    assert.deepEqual(rows(db),before);
+    assertLegacyValues(rows(db),before);
   } finally { db.close(); }
 });
 
@@ -261,10 +262,10 @@ test('v5 ALTER failure rolls back v4 data and version, and a later retry repairs
     adapter.exec=async(sql)=>{if(sql.startsWith('ALTER TABLE notice_preferences')) { db.exec('CREATE TABLE synthetic_partial_v5(id TEXT)'); throw Error('synthetic migration failure'); } return exec(sql);};
     const store=new OrderStore(adapter,()=> 'unused');
     await assert.rejects(store.initialize(),(e)=>e.stage==='migration');
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,4); assert.deepEqual(rows(db),before);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,4); assertLegacyValues(rows(db),before);
     assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='synthetic_partial_v5'").get().n,0);
     adapter.exec=exec; await store.initialize();
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION); assert.deepEqual(rows(db),before);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION); assertLegacyValues(rows(db),before);
     const context=await store.getNoticeContext('synthetic-order');
     assert.equal(context.preferences.includeNote,true); assert.equal(context.preferences.noteSnapshot,'');
     assert.throws(()=>buildNotice(context),/重新確認/);
