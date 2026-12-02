@@ -2,7 +2,7 @@ import { Modal, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { tr } from '../i18n';
 import { useLanguage } from '../i18n/react';
-import { money } from '../domain/model';
+import { orderMoney } from './currencyPresentation';
 import type { ReviewState } from './paymentLinkReview';
 import { ActionButton, TextAction, e } from './editorial';
 import { s } from './common';
@@ -19,7 +19,7 @@ export function PaymentLinkReviewModal({ state, onConfirm, onCancel }: { state: 
           {!!details.accountName && <><Text style={e.caption}>{tr('收款人名稱')}</Text><Text style={e.body}>{details.accountName}</Text></>}
           <Text style={e.caption}>{tr('付款網域')}</Text><Text style={e.fieldLabel}>{details.displayHost}</Text>
           <Text style={e.caption}>{tr('本單付款連結')}</Text><Text style={e.body}>{details.paymentUrl}</Text>
-          <Text style={e.caption}>{tr('應付總額')}</Text><Text style={e.numeric}>{details.currency} · {money(details.totalMinor)}</Text>
+          <Text style={e.caption}>{tr('應付總額')}</Text><Text style={e.numeric}>{orderMoney(details.totalMinor,details.currency,true)}</Text>
         </View>
         <Text style={e.caption}>{tr('僅檢查 HTTPS 格式，不驗證支付服務、收款對象、金額、有效期或真實到帳。請自行向服務商核對本單。')}</Text>
         <Text style={e.caption}>{tr('完整連結可能包含訂單識別碼及存取憑據，請留意旁人及螢幕截圖。')}</Text>

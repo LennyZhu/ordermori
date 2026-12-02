@@ -472,7 +472,7 @@ test('payment settings and order UI expose all kinds and gate reconfirmation on 
   const order = readFileSync('src/ui/OrderPaymentSection.tsx', 'utf8');
   assert.match(list, /PAYMENT_KINDS\.map/);
   assert.match(route, /isPaymentKind\(param\) \? param : null/);
-  assert.match(order, /PAYMENT_KINDS\.flatMap/);
+  assert.match(order, /PAYMENT_KINDS\.filter\(kind=>paymentSupportsCurrency\(kind,currency\)\)\.flatMap/);
   assert.match(order, /select\(snapshotOf\(method\)\)/);
   assert.match(route, /\.\.\.old, \.\.\.value, confirmed: false/);
   const save = route.slice(route.indexOf('async function save()'), route.indexOf('const header'));

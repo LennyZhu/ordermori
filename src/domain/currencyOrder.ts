@@ -1,11 +1,12 @@
 import { DomainError, countChars, SHIPPING } from './model.ts';
-import type { Order } from './model.ts';
+import type { HomeData, Order } from './model.ts';
 import type { OrderWriteInput, LinkDraftInput, StoredOrderDetail } from '../data/paymentLinkData.ts';
 import { copyOrderWriteInput, validateLinkDraft } from '../data/paymentLinkData.ts';
 import { normalizePayment } from './payment.ts';
 import { getCurrencyDefinition, validateCurrencyPrecision } from './staged/currency.ts';
 import type { CurrencyCode } from './staged/currency.ts';
-import { parseMoney } from './staged/money.ts';
+import { moneyFromMinor, moneyInputText, parseMoney } from './staged/money.ts';
+import { StagedMoneyError } from './staged/errors.ts';
 import { calculateOrderAmounts } from './staged/orderAmounts.ts';
 
 export const currencyError = () => new DomainError('currency_data', '幣種或金額資料不一致，未變更任何資料。');
@@ -24,8 +25,11 @@ export function assertLegacyCurrency(value: unknown) {
   if ((v.currency !== undefined && v.currency !== 'HKD') || (v.minorUnitDigits !== undefined && v.minorUnitDigits !== 2) ||
     (v.minor_unit_digits !== undefined && v.minor_unit_digits !== 2) || v.version === 3) throw currencyError();
 }
+export function paymentSupportsCurrency(kind: unknown, currency: CurrencyCode) {
+  return kind == null || currency === 'HKD' || kind === 'bank' || kind === 'payment_link';
+}
 export function assertPaymentCurrency(kind: unknown, currency: CurrencyCode) {
-  if (kind != null && (currency !== 'HKD' && kind !== 'bank' && kind !== 'payment_link')) throw currencyError();
+  if (!paymentSupportsCurrency(kind,currency)) throw currencyError();
 }
 export interface CurrencyOrderInput {
   version: 3; currency: CurrencyCode; minorUnitDigits: 0 | 2; input: OrderWriteInput;
@@ -33,6 +37,7 @@ export interface CurrencyOrderInput {
 export interface CurrencyDraftEnvelope extends Omit<CurrencyOrderInput, 'input'> { input: OrderWriteInput | LinkDraftInput }
 export interface CurrencyDraft extends CurrencyDraftEnvelope { requestId: string; shopId: string; editSeq: number }
 export type CurrencyOrder = Order & { currency: CurrencyCode; minor_unit_digits: 0 | 2 };
+export type CurrencyHomeData = Omit<HomeData,'orders'> & {orders:CurrencyOrder[]};
 export type CurrencyOrderDetail = Omit<StoredOrderDetail, 'order'> & { order: CurrencyOrder };
 function keys(value: unknown, allowed: string[]) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype,null].includes(Object.getPrototypeOf(value)) ||
@@ -74,20 +79,67 @@ export function pristineCurrencyDraft(value: CurrencyDraftEnvelope): boolean {
   return !i.buyer.trim() && !i.note.trim() && i.items.length===1 && !i.items[0].name.trim() && !i.items[0].price.trim() &&
     i.items[0].quantity==='1' && i.discount==='' && i.shipping==='included' && i.shippingFee==='0' && i.payment==null;
 }
-export function evaluateCurrencyOrder(value: CurrencyOrderInput) {
-  const {input,currency}=captureCurrencyInput(value), fields: Record<string,string>={};
-  if (!input.buyer.trim() || countChars(input.buyer.trim())>120) fields.buyer='請填寫 IG 用戶名、買家稱呼或客戶代號。';
-  for (const item of input.items) if (!item.name.trim() || countChars(item.name.trim())>120) fields[`item.${item.id}.name`]='請填寫商品名稱。';
-  if(countChars(input.note)>500) fields.note='訂單備註最多 500 個字符，請自行調整。';
+export function evaluateCurrencyOrder(value: CurrencyOrderInput, strict = true) {
+  const {input,currency}=captureCurrencyInput(value);
+  const fields:Record<string,string>={};
+  if (strict && !input.buyer.trim()) fields.buyer='請填寫 IG 用戶名、買家稱呼或客戶代號。';
+  if (strict && countChars(input.buyer.trim())>120) fields.buyer='買家標識最多 120 個字符。';
+  if (strict && !input.items.length) fields.items='每張訂單需有 1 至 20 項商品。';
+  if (new Set(input.items.map(item=>item.id)).size!==input.items.length) fields.items='商品標識重複，請重新開啟草稿。';
+  if (strict && countChars(input.note)>500) fields.note='訂單備註最多 500 個字符，請自行調整。';
+  const amount=(text:string,key:string,optional=false)=>{
+    try { return parseMoney(optional&&!text.trim()?'0':text,currency); }
+    catch(error) {
+      fields[key]=error instanceof StagedMoneyError && error.code==='money_range'
+        ? '金額超出可安全計算的範圍。'
+        : value.minorUnitDigits===0?'請輸入非負整數金額。':'請輸入非負金額，最多兩位小數。';
+      return moneyFromMinor(currency,0);
+    }
+  };
+  const items=input.items.map(item=>{
+    const key=`item.${item.id}`;
+    if(strict && !item.name.trim()) fields[`${key}.name`]='請填寫商品名稱。';
+    if(strict && countChars(item.name.trim())>120) fields[`${key}.name`]='商品名稱最多 120 個字符，請自行調整，不會自動截斷。';
+    const unitPrice=amount(item.price,`${key}.price`);
+    const quantity=/^\d+$/.test(item.quantity.trim())?Number(item.quantity):0;
+    if(!Number.isInteger(quantity)||quantity<1||quantity>999) fields[`${key}.quantity`]='數量需為 1 至 999 的整數。';
+    return {id:item.id,unitPrice,quantity};
+  });
+  const discount=amount(input.discount,'discount',true),shipping=amount(input.shippingFee,'shippingFee',true);
   if(Object.keys(fields).length) throw new DomainError('validation','請檢查並修正標示的欄位。',fields);
   try {
-    const amounts=calculateOrderAmounts({currency,shippingMethod:input.shipping,discount:parseMoney(input.discount.trim()?input.discount:'0',currency),
-      shipping:parseMoney(input.shippingFee.trim()?input.shippingFee:'0',currency),items:input.items.map(item=>({id:item.id,unitPrice:parseMoney(item.price,currency),
-        quantity:/^\d+$/.test(item.quantity.trim())?Number(item.quantity):NaN}))});
+    const amounts=calculateOrderAmounts({currency,shippingMethod:input.shipping,discount,shipping,items},strict?'formal':'draft');
     return {buyer:input.buyer.trim(),note:input.note,shippingMethod:input.shipping,
       items:amounts.items.map((item,n)=>({name:input.items[n].name.trim(),quantity:item.quantity,price:item.unitPrice.minor,lineTotal:item.lineTotal.minor})),
       subtotal:amounts.subtotal.minor,discount:amounts.discount.minor,shipping:amounts.shipping.minor,total:amounts.total.minor};
-  } catch { throw currencyError(); }
+  } catch(error) {
+    if(error instanceof StagedMoneyError) {
+      if(error.code==='money_shipping') fields.shippingFee='此配送方式的商家運費必須為 0。';
+      else if(error.code==='money_discount') fields.discount='折扣不能超過商品小計，亦不能抵扣運費。';
+      else if(error.code==='money_total') fields.total='正式訂單應付總額必須大於 0。';
+      else fields.total='訂單總額超出安全範圍。';
+      throw new DomainError('validation','請檢查並修正標示的欄位。',fields);
+    }
+    throw error;
+  }
+}
+export function currencyOrderInput<T extends CurrencyDraftEnvelope['input']>(input:T,currency:CurrencyCode):Omit<CurrencyOrderInput,'input'> & {input:T} {
+  return {version:3,currency,minorUnitDigits:getCurrencyDefinition(currency).minorUnitDigits,input};
+}
+export function currencyOrderToInput(detail:CurrencyOrderDetail):OrderWriteInput {
+  const order=detail.order,{currency}=currencyContext(order);
+  const decimal=(minor:number)=>moneyInputText(moneyFromMinor(currency,minor));
+  return {buyer:order.buyer_identifier,shipping:order.shipping_method,shippingFee:decimal(order.shipping_cents),
+    discount:decimal(order.discount_cents),note:order.note,payment:detail.payment,
+    items:detail.items.map(line=>({id:line.id,name:line.name_snapshot,price:decimal(line.unit_price_cents),quantity:String(line.quantity)}))};
+}
+export function draftCurrencyChangeNeedsConfirmation(input:OrderWriteInput) {
+  return Boolean(input.payment || input.items.some(item=>item.price.length>0) || input.discount.length>0 ||
+    (input.shippingFee!=='' && (input.shipping==='custom' || input.shippingFee!=='0')));
+}
+export function resetDraftCurrency(input:OrderWriteInput,currency:CurrencyCode):CurrencyDraftEnvelope {
+  return currencyOrderInput({...input,items:input.items.map(item=>({...item,price:''})),
+    discount:'',shippingFee:input.shipping==='custom'?'':'0',payment:null,paymentChosen:false},currency);
 }
 export function supportedCurrency(value: unknown): CurrencyCode {
   try { return getCurrencyDefinition(value).code; } catch { throw currencyError(); }

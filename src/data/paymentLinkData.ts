@@ -15,7 +15,7 @@ export type LinkDraftSelection = Pick<PaymentLinkSnapshotV2, 'kind' | 'methodId'
 export type LinkDraftInput = Omit<OrderInput, 'payment'> & { payment: LinkDraftSelection };
 export type DataDraft = Omit<Draft, 'input'> & { input: OrderInput | LinkDraftInput };
 export type LinkReviewTarget = { requestId: string } | { orderId: string; revision: number };
-export interface LinkCommitOptions { paymentLinkConfirmationToken?: string }
+export interface LinkCommitOptions { paymentLinkConfirmationToken?: string; expectedDraftEditSeq?: number }
 export function isLinkDraftInput(input: OrderInput | LinkDraftInput): input is LinkDraftInput { return input.payment?.kind === 'payment_link'; }
 
 // Retaining a stored selection permits unrelated edits. It grants no new

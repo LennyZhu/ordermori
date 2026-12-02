@@ -1,9 +1,9 @@
 import { DomainError, countChars, parseCents } from './model.ts';
 import type { OrderInput } from './model.ts';
-import { assertHkdRecord, assertLegacyCurrency } from './currencyOrder.ts';
+import { assertHkdRecord, assertLegacyCurrency, currencyError } from './currencyOrder.ts';
 import { validateCurrencyPrecision } from './staged/currency.ts';
 import type { CurrencyCode } from './staged/currency.ts';
-import { parseMoney } from './staged/money.ts';
+import { moneyFromMinor, moneyInputText, parseMoney } from './staged/money.ts';
 
 export interface CatalogProduct {
   currency?: import('./staged/currency.ts').CurrencyCode;
@@ -40,17 +40,24 @@ export function productPriceInput(cents: number) {
   if (!Number.isSafeInteger(cents) || cents < 0) throw new DomainError('product_validation','商品單價無效。');
   return `${Math.floor(cents/100)}.${String(cents%100).padStart(2,'0')}`;
 }
-function pristinePlaceholder(input: OrderInput) {
+function pristinePlaceholder(input: Pick<OrderInput,'items'>) {
   return input.items.length === 1 && !input.items[0].name.trim() && !input.items[0].price.trim() && input.items[0].quantity === '1';
 }
-export function productSlots(input: OrderInput) { return 20 - input.items.length + (pristinePlaceholder(input) ? 1 : 0); }
+export function productSlots(input: Pick<OrderInput,'items'>) { return 20 - input.items.length + (pristinePlaceholder(input) ? 1 : 0); }
 // Copy values, not a product ID or a live reference. Every selection gets a new
 // row, including repeat selections. Existing user edits are never coalesced.
 export function appendCatalogProduct(input: OrderInput, product: CatalogProduct, rowId: string): OrderInput {
   assertHkdRecord(product);
   assertLegacyCurrency(input);
+  return appendProduct(input,product,rowId,()=>productPriceInput(product.unit_price_cents));
+}
+export function appendCurrencyCatalogProduct<T extends Pick<OrderInput,'items'>>(input:T,product:CatalogProduct,rowId:string,currency:CurrencyCode):T {
+  if(product.currency!==currency) throw currencyError();
+  return appendProduct(input,product,rowId,()=>moneyInputText(moneyFromMinor(currency,product.unit_price_cents)));
+}
+function appendProduct<T extends Pick<OrderInput,'items'>>(input:T,product:CatalogProduct,rowId:string,price:()=>string):T {
   if (!validProductValues(product.name,product.unit_price_cents)) throw new DomainError('product_validation','商品資料無效，請重新選擇。');
   if (productSlots(input) <= 0) throw new DomainError('validation','每張訂單最多 20 項商品。');
   if (!rowId || input.items.some(item => item.id === rowId)) throw new DomainError('validation','商品行標識重複，請重試。');
-  return { ...input, items: [...(pristinePlaceholder(input) ? [] : input.items), { id:rowId,name:product.name,price:productPriceInput(product.unit_price_cents),quantity:'1' }] };
+  return { ...input, items: [...(pristinePlaceholder(input) ? [] : input.items), { id:rowId,name:product.name,price:price(),quantity:'1' }] };
 }

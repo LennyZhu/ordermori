@@ -7,11 +7,13 @@ import { useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { usePro } from '../../src/ui/usePro';
 import { useApp } from '../../src/AppProvider';
-import { FREE_LIMIT, errorMessage, money } from '../../src/domain/model';
+import { FREE_LIMIT, errorMessage } from '../../src/domain/model';
 import { QUOTA_CLOCK_ERROR, QUOTA_EXHAUSTED } from '../../src/domain/quota';
-import type { Filter, HomeData } from '../../src/domain/model';
+import type { Filter } from '../../src/domain/model';
 import { ErrorNotice, color, dateText, s, statusText } from '../../src/ui/common';
 import { ActionButton, CompactField, OrderStates, SectionHeading, TextAction, e } from '../../src/ui/editorial';
+import type { CurrencyHomeData } from '../../src/domain/currencyOrder';
+import { orderMoney } from '../../src/ui/currencyPresentation';
 import { hasDraftInput } from '../../src/ui/home';
 
 const filters: Filter[] = ['all', 'unpaid', 'fulfillment', 'completed', 'refunded', 'cancelled'];
@@ -25,14 +27,14 @@ export default function OrdersScreen() {
   const expandedHeader = fontScale > 1.3 || width - insets.left - insets.right < 350;
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
-  const [data, setData] = useState<HomeData | null>(null);
+  const [data, setData] = useState<CurrencyHomeData | null>(null);
   const [resumeDraft, setResumeDraft] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
-    Promise.all([store.getHome(search, filter), store.getDraftInput()]).then(([value, input]) => {
+    Promise.all([store.getCurrencyHome(search, filter), store.getCurrencyDraftInput()]).then(([value, input]) => {
       if (active) { setData(value); setResumeDraft(hasDraftInput(input)); setError(''); }
     })
       .catch((cause: unknown) => { if (active) setError(errorMessage(cause)); })
@@ -96,13 +98,13 @@ export default function OrdersScreen() {
           {data && !data.quota.canCreate && <Text style={e.caption}>{trMessage(data.quota.clockRollback ? QUOTA_CLOCK_ERROR : QUOTA_EXHAUSTED)}</Text>}
         </View>
       </View>}
-      renderItem={({ item, index }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.buyer_identifier}，${item.order_number}，${money(item.total_cents)}，${tr(statusText[item.order_status])}，${tr(statusText[item.payment_status])}，${tr(statusText[item.fulfillment_status])}`}
+      renderItem={({ item, index }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.buyer_identifier}，${item.order_number}，${orderMoney(item.total_cents,item.currency)}，${tr(statusText[item.order_status])}，${tr(statusText[item.payment_status])}，${tr(statusText[item.fulfillment_status])}`}
         onPress={() => router.push({ pathname: '/order/[id]', params: { id: item.id } })}
         style={({ pressed }) => [h.orderRow, { opacity: pressed ? 0.6 : 1,
           borderTopLeftRadius: index === 0 ? 14 : 0, borderTopRightRadius: index === 0 ? 14 : 0,
           borderBottomLeftRadius: index === (data?.orders.length ?? 0) - 1 ? 14 : 0, borderBottomRightRadius: index === (data?.orders.length ?? 0) - 1 ? 14 : 0 }]}>
         <View style={[e.row, { alignItems: 'flex-start' }]}><Text style={[e.body, { flex: 1, minWidth: 0, fontWeight: '500' }]}>{item.buyer_identifier}</Text>
-          <Text style={[e.numeric, { fontSize: 16, fontWeight: '600', maxWidth: '50%' }]}>{money(item.total_cents)}</Text></View>
+          <Text style={[e.numeric, { fontSize: 16, fontWeight: '600', maxWidth: '50%' }]}>{orderMoney(item.total_cents,item.currency)}</Text></View>
         <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}</Text><OrderStates order={item} />
       </Pressable>}
       ItemSeparatorComponent={() => <View style={{ backgroundColor: color.surface, paddingHorizontal: 14 }}><View style={e.divider} /></View>}

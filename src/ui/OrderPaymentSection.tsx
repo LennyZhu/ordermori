@@ -1,3 +1,5 @@
+import { paymentSupportsCurrency } from '../domain/currencyOrder';
+import type { CurrencyCode } from '../domain/staged/currency';
 import { tr, trMessage } from "../i18n";
 import { useLanguage } from "../i18n/react";
 import { useCallback, useEffect, useState } from 'react';
@@ -16,8 +18,8 @@ import { ErrorNotice, color, s } from './common';
 import { SectionHeading, TextAction, e } from './editorial';
 import { PaymentQr } from './PaymentQr';
 
-export function OrderPaymentSection({ value: selectedValue, onChange, readOnly = false, disabled = false }: {
-  value: StagedPaymentSnapshot | null | undefined; onChange?: (value: StagedPaymentSnapshot | null) => void; readOnly?: boolean; disabled?: boolean;
+export function OrderPaymentSection({ value: selectedValue, onChange, readOnly = false, disabled = false, currency = 'HKD' }: {
+  value: StagedPaymentSnapshot | null | undefined; onChange?: (value: StagedPaymentSnapshot | null) => void; readOnly?: boolean; disabled?: boolean; currency?:CurrencyCode;
 }) {
   useLanguage();
   const { store } = useApp(); const router = useRouter();
@@ -33,7 +35,7 @@ export function OrderPaymentSection({ value: selectedValue, onChange, readOnly =
       .catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; };
   }, [store, value, readOnly, retry]);
-  const selectableMethods = PAYMENT_KINDS.flatMap((kind) => settings?.methods.find((method) => method.kind === kind) ?? []);
+  const selectableMethods = PAYMENT_KINDS.filter(kind=>paymentSupportsCurrency(kind,currency)).flatMap((kind) => settings?.methods.find((method) => method.kind === kind) ?? []);
   const optionalPayee = value != null && hasOptionalPayee(value.kind);
   const summaryText = value ? paymentSummary(value) : '';
   const hasPaymentText = value && (
@@ -43,6 +45,7 @@ export function OrderPaymentSection({ value: selectedValue, onChange, readOnly =
   );
   const currentChoice = value && choice?.snapshot.methodId === value.methodId && choice.snapshot.revision === value.revision && choice.snapshot.qrAssetId === value.qrAssetId ? choice : null;
   function select(next: StagedPaymentSnapshot | null) {
+    if(!paymentSupportsCurrency(next?.kind,currency)) return;
     const apply = () => { onChange?.(next); setOpen(false); };
     if (selectedValue?.kind === 'payment_link' && selectedValue.paymentUrl &&
       (next?.kind !== 'payment_link' || next.methodId !== selectedValue.methodId || next.revision !== selectedValue.revision)) {
@@ -52,6 +55,7 @@ export function OrderPaymentSection({ value: selectedValue, onChange, readOnly =
     } else apply();
   }
   return <View style={{ gap: 8 }}><SectionHeading title={readOnly ? tr("收款資料快照") : tr("本次收款方式")} icon="wallet-outline" />
+    {currency!=='HKD' && <Text style={e.caption}>{tr('請自行核對收款服務、帳戶、金額及幣種。App 不會驗證服務支援或到帳。')}</Text>}
     {!!error && <ErrorNotice message={trMessage(error)} retry={() => setRetry((v) => v + 1)} />}
     {readOnly && selectedValue?.kind === 'payment_link' ? <PaymentLinkDetails key={selectedValue.paymentUrl} payment={selectedValue} /> : readOnly ? <View style={[e.surface, e.inset]}>
       <Text style={e.fieldLabel}>{value ? tr(paymentName[value.kind]) : tr("未指定收款方式")}</Text>
@@ -98,7 +102,7 @@ export function OrderPaymentSection({ value: selectedValue, onChange, readOnly =
             <Ionicons name={selectedValue?.kind === 'payment_link' ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={color.ink} />
           </Pressable>
         </View>
-        {settings && selectableMethods.length === 0 && <Text style={e.caption}>{tr`尚未儲存收款設定。你可以先建立訂單，或到店舖補齊資料。`}</Text>}
+        {settings && selectableMethods.length === 0 && !linkMethod && <Text style={e.caption}>{tr`尚未儲存收款設定。你可以先建立訂單，或到店舖補齊資料。`}</Text>}
         <TextAction title={tr("管理店舖收款資料")} icon="create-outline" onPress={() => { setOpen(false); router.push('/shop/payments'); }} />
       </ScrollView></SafeAreaView>
     </Modal>

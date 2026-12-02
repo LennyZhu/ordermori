@@ -52,6 +52,7 @@ export function noticePreviewProblem(context: NoticeContext): NoticePreviewProbl
 
 export function noticePreviewLoadProblem(cause: unknown): NoticePreviewProblem {
   if (cause instanceof DomainError) {
+    if(cause.code==='notice_currency') return {reason:cause.message};
     if (cause.code === 'payment_link_structure' || cause.code === 'payment_link_data' || cause.code.startsWith('url_')) return { reason: invalidData };
     if (cause.code === 'conflict' || cause.code === 'payment_link_digest') return { reason: '暫時未能讀取付款通知資料。', action: 'retry' };
     if (!cause.code.startsWith('notice_settings-') && cause.code !== 'notice_file-list') return { reason: unavailable };

@@ -17,3 +17,8 @@ export function currencyProductPrice(product:CatalogProduct):string {
   const {code}=getCurrencyDefinition(product.currency);
   return `${code} · ${formatMoney(moneyFromMinor(code,product.unit_price_cents))}`;
 }
+
+export function orderMoney(minor:number,code:CurrencyCode,includeHkdCode=false):string {
+  const amount=formatMoney(moneyFromMinor(code,minor));
+  return code==='HKD'&&!includeHkdCode?amount:`${code} · ${amount}`;
+}

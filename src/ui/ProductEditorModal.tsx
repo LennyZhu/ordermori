@@ -13,19 +13,19 @@ import { ActionButton, CompactField, TextAction, e } from './editorial';
 import { ErrorNotice, Loading, s } from './common';
 import { CurrencyChoices } from './CurrencyChoices';
 import { currencyName } from './currencyPresentation';
-import { productCurrencyDraft, productCurrencyDecision, applyProductCurrency } from './productCurrencyEditor';
-import type { ProductCurrencyDraft } from './productCurrencyEditor';
+import { productCurrencyDraft, productCurrencyDecision, applyProductCurrency, orderProductDraft } from './productCurrencyEditor';
+import type { OrderProductSeed, ProductCurrencyDraft } from './productCurrencyEditor';
 
-export function ProductEditorModal({ product, initial, onClose, onSaved }: {
-  product?: CatalogProduct; initial?: ProductInput; onClose: () => void; onSaved: () => void;
+export function ProductEditorModal({ product, initial, orderSeed, onClose, onSaved }: {
+  product?: CatalogProduct; initial?: ProductInput; orderSeed?:OrderProductSeed; onClose: () => void; onSaved: () => void;
 }) {
   useLanguage();
   const { store } = useApp();
   const [form,setForm] = useState<ProductCurrencyDraft|null>(null);
   const current=useRef<ProductCurrencyDraft|null>(null),existing=useRef<{id:string;revision:number}|undefined>(undefined);
   const [retry,setRetry]=useState(0),[switching,setSwitching]=useState(false);
-  const [loaded,setLoaded]=useState<{store:typeof store;product:typeof product;initial:typeof initial;retry:number}|null>(null);
-  const loading=!loaded||loaded.store!==store||loaded.product!==product||loaded.initial!==initial||loaded.retry!==retry;
+  const [loaded,setLoaded]=useState<{store:typeof store;product:typeof product;initial:typeof initial;orderSeed:typeof orderSeed;retry:number}|null>(null);
+  const loading=!loaded||loaded.store!==store||loaded.product!==product||loaded.initial!==initial||loaded.orderSeed!==orderSeed||loaded.retry!==retry;
   const [busy,setBusy] = useState(false), [error,setError] = useState(''), [fields,setFields] = useState<Record<string,string>>({});
   const epoch=useRef(0),alive=useRef(true),lock=useRef(false),switchLock=useRef(false),priceInput=useRef<ComponentRef<typeof TextInput>>(null);
   useEffect(()=>{
@@ -33,12 +33,13 @@ export function ProductEditorModal({ product, initial, onClose, onSaved }: {
     void (async()=>{
       let value:ProductCurrencyDraft,target:{id:string;revision:number}|undefined;
       if(product){const actual=await store.getCurrencyProduct(product.id);target={id:actual.id,revision:actual.revision};value=productCurrencyDraft(actual.currency,actual);}
+      else if(orderSeed) value=orderProductDraft(orderSeed);
       else if(initial) value=productCurrencyDraft('HKD',undefined,initial);
       else {const shop=await store.getShopCurrency();value=productCurrencyDraft(shop.currency);}
       if(active){existing.current=target;current.current=value;setForm(value);setError('');setFields({});}
-    })().catch(cause=>{if(active){setForm(null);setError(errorMessage(cause));setFields({});}}).finally(()=>{if(active){setLoaded({store,product,initial,retry});setBusy(false);setSwitching(false);}});
+    })().catch(cause=>{if(active){setForm(null);setError(errorMessage(cause));setFields({});}}).finally(()=>{if(active){setLoaded({store,product,initial,orderSeed,retry});setBusy(false);setSwitching(false);}});
     return()=>{active=false;alive.current=false;epoch.current=attempt+1;};
-  },[store,product,initial,retry]);
+  },[store,product,initial,orderSeed,retry]);
   function change(value:ProductCurrencyDraft){current.current=value;setForm(value);setError('');setFields({});}
   function edit(field:'name'|'price',value:string,code:CurrencyCode) {
     if(loading||lock.current||switchLock.current||!current.current||current.current.currency!==code)return;
@@ -88,6 +89,7 @@ export function ProductEditorModal({ product, initial, onClose, onSaved }: {
               {!form.fixed && <CurrencyChoices value={form.currency} onChange={chooseCurrency} disabled={disabled} compact/>}
               <Text style={e.body}>{form.currency} · {currencyName(form.currency)} · {definition!.symbol}</Text>
               {product && <Text style={e.caption}>{tr('已儲存商品的貨幣固定。如需其他貨幣，請新增另一件商品。')}</Text>}
+              {orderSeed && !product && <Text style={e.caption}>{tr('此商品沿用原訂單的貨幣及單價。')}</Text>}
               {initial && !product && <Text style={e.caption}>{tr('此商品沿用原 HKD 訂單的貨幣及價格，不受店舖預設貨幣影響。')}</Text>}
             </View>
             <View style={{gap:14}}><CompactField label={tr('商品名稱')} placeholder={tr('例如：手作髮圈')} value={form.name} editable={!disabled} error={fields.name} onChangeText={name=>edit('name',name,form.currency)} returnKeyType="next" onSubmitEditing={()=>priceInput.current?.focus()}/>

@@ -10,14 +10,14 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { OrderStore } from '../src/data/store.ts';
-import { DomainError, blankInput } from '../src/domain/model.ts';
+import { blankInput } from '../src/domain/model.ts';
 import { appendCatalogProduct } from '../src/domain/catalog.ts';
 import * as currencies from '../src/domain/staged/currency.ts';
 import { SUPPORTED_CURRENCIES, getCurrencyDefinition } from '../src/domain/staged/currency.ts';
 import * as i18n from '../src/i18n/index.ts';
 import { catalog } from '../src/i18n/catalog.ts';
 import { currencyProductPrice, currencyName } from '../src/ui/currencyPresentation.ts';
-import { productCurrencyDraft, productCurrencyDecision, applyProductCurrency, legacyOrderCurrencyMessage } from '../src/ui/productCurrencyEditor.ts';
+import { productCurrencyDraft, productCurrencyDecision, applyProductCurrency } from '../src/ui/productCurrencyEditor.ts';
 import { ShopCurrencySettingsController } from '../src/ui/shopCurrencySettings.ts';
 import { fixture, order, port, DATE } from './helpers/notice-bilingual.mjs';
 
@@ -122,7 +122,7 @@ test('[B2A SQLite + entry decision] non-HKD default blocks old new-order path be
     const f=await fixture();try{
       await setCurrency(f.store,code);const before=rows(f.db);
       let cause;try{await f.store.openDataDraft();}catch(error){cause=error;}
-      assert.equal(cause.code,'currency_unavailable');assert.match(legacyOrderCurrencyMessage(cause),/此開發階段/);assert.deepEqual(rows(f.db),before);
+      assert.equal(cause.code,'currency_unavailable');assert.deepEqual(rows(f.db),before);
       await setCurrency(f.store,'HKD');const id=await order(f),draft=await f.store.openDraft();await f.store.saveDraft(draft.requestId,1,{...draft.input,buyer:'Keep draft',items:[{id:'keep',name:'A',price:'12.34',quantity:'1'}]});
       await setCurrency(f.store,code);const saved=rows(f.db);assert.equal((await f.store.openDataDraft()).requestId,draft.requestId);assert.equal((await f.store.openDataDraft()).input.items[0].price,'12.34');
       assert.equal((await f.store.getOrder(id)).order.currency,'HKD');assert.deepEqual(rows(f.db),saved);
@@ -184,13 +184,15 @@ for(const locale of ['zh-HK','en']) test(`[B2A SSR/native adapters] ${locale} cu
   const html=renderToStaticMarkup(React.createElement(choicesModule.exports.CurrencyChoices,{value:'JPY',onChange:()=>{}}));
   for(const code of SUPPORTED_CURRENCIES){assert.ok(html.includes(code));assert.ok(html.includes(currencyName(code)));assert.ok(html.includes(getCurrencyDefinition(code).symbol));}
   assert.equal((html.match(/aria-checked="true"/g)??[]).length,1);assert.match(html,/role="radiogroup"/);
-  const messages=['預設貨幣','預設貨幣適用於之後新增的訂單，不會變更已有訂單及商品價格。','更改預設貨幣不會進行匯率換算。','儲存設定','請輸入非負整數單價，並保持在安全金額範圍內。',legacyOrderCurrencyMessage(new DomainError('currency_unavailable',''))];
+  const messages=['預設貨幣','預設貨幣適用於之後新增的訂單，不會變更已有訂單及商品價格。','更改預設貨幣不會進行匯率換算。','儲存設定','請輸入非負整數單價，並保持在安全金額範圍內。'];
   for(const text of messages){const entry=catalog.find(m=>m.zh===text);assert.ok(entry?.en);if(locale==='en')assert.notEqual(i18n.trMessage(text),text);}
 });
-test('[B2A static wiring] approved shop/catalog paths use the real currency APIs while old order picker remains HKD-only',()=>{
+test('[B2A static wiring] approved shop/catalog paths use the real currency APIs while order picker and editor use the B2B currency APIs',()=>{
   const settings=readFileSync('app/shop/currency.tsx','utf8'),controller=readFileSync('src/ui/shopCurrencySettings.ts','utf8'),products=readFileSync('app/shop/products.tsx','utf8'),editor=readFileSync('src/ui/ProductEditorModal.tsx','utf8'),orderEditor=readFileSync('src/ui/OrderEditor.tsx','utf8');
   assert.match(settings,/ShopCurrencySettingsController/);assert.match(controller,/getShopCurrency\(/);assert.match(controller,/saveShopCurrency\(/);
   assert.match(products,/listCurrencyProducts\(currency,query\)/);assert.match(products,/deleteCurrencyProduct/);assert.match(editor,/getShopCurrency\(/);assert.match(editor,/getCurrencyProduct\(/);assert.match(editor,/saveCurrencyProduct\(/);assert.match(editor,/applyProductCurrency/);
   assert.match(editor,/number-pad/);assert.match(editor,/decimal-pad/);assert.doesNotMatch(editor,/numberOfLines|adjustsFontSizeToFit/);
-  assert.match(readFileSync('src/ui/ProductPickerModal.tsx','utf8'),/store.listProducts\(query\)/);assert.match(orderEditor,/legacyOrderCurrencyMessage\(cause\)/);assert.doesNotMatch(orderEditor,/createCurrencyOrder|openCurrencyDraft/);
+  assert.match(readFileSync('src/ui/ProductPickerModal.tsx','utf8'),/store.listCurrencyProducts\(currency,query\)/);
+  assert.match(orderEditor,/store.openCurrencyDraft\(/);assert.match(orderEditor,/store.createCurrencyOrder\(/);
+  assert.doesNotMatch(orderEditor,/legacyOrderCurrencyMessage|store.openDataDraft\(/);
 });

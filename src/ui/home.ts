@@ -1,7 +1,7 @@
-import type { DataDraft } from '../data/paymentLinkData.ts';
+import type { CurrencyDraftEnvelope } from '../domain/currencyOrder.ts';
 
 // Display-only: an automatically created blank draft is not unfinished work.
-export function hasDraftInput(input: DataDraft['input'] | null): boolean {
+export function hasDraftInput(input: CurrencyDraftEnvelope['input'] | null): boolean {
   if (!input) return false;
   return Boolean(
     input.buyer.trim() || input.note.trim() || input.discount.trim() || input.paymentChosen || input.payment?.kind === 'payment_link' ||

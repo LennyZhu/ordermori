@@ -6,27 +6,28 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useApp } from '../../src/AppProvider';
-import { availableActions, editable, errorMessage, financialProtectionMessage, money } from '../../src/domain/model';
+import { availableActions, editable, errorMessage, financialProtectionMessage } from '../../src/domain/model';
 import type { Action, Order } from '../../src/domain/model';
-import type { StoredOrderDetail } from '../../src/data/paymentLinkData';
+import type { CurrencyOrder, CurrencyOrderDetail } from '../../src/domain/currencyOrder';
+import { CURRENCY_NOTICE_UNAVAILABLE } from '../../src/data/store';
+import { orderMoney } from '../../src/ui/currencyPresentation';
 import { Button, ErrorNotice, Loading, color, dateText, s, shippingText, statusText } from '../../src/ui/common';
 import { ActionButton, AmountRow, CompactField, OrderStates, SectionHeading, TextAction, e } from '../../src/ui/editorial';
 import { OrderPaymentSection } from '../../src/ui/OrderPaymentSection';
 import { ProductEditorModal } from '../../src/ui/ProductEditorModal';
-import { productPriceInput } from '../../src/domain/catalog';
-import type { ProductInput } from '../../src/domain/catalog';
+import type { OrderProductSeed } from '../../src/ui/productCurrencyEditor';
 import { noticeStateReason } from '../../src/domain/notice';
 import { PaymentRequestActions } from '../../src/ui/PaymentRequestActions';
 
 function actionTitle(action: Action, order: Order) {
   return { mark_paid: tr("手動確認已收款"), correct_payment: tr("糾正誤標付款"), fulfill: order.shipping_method === 'pickup' ? tr("登記已交付") : tr("登記已發貨"), refund: tr("登記整單退款"), cancel: tr("取消訂單") }[action];
 }
-function actionDescription(action: Action, order: Order) {
-  if (action === 'mark_paid') return tr`請先在收款渠道核對已收到整單 ${money(order.total_cents)}。OrderMori 不會自動核實到帳。確認後金額及對外資料永久鎖定，糾正誤標也不解鎖。`;
+function actionDescription(action: Action, order: CurrencyOrder) {
+  if (action === 'mark_paid') return tr`請先在收款渠道核對已收到整單 ${orderMoney(order.total_cents,order.currency)}。OrderMori 不會自動核實到帳。確認後金額及對外資料永久鎖定，糾正誤標也不解鎖。`;
   if (action === 'correct_payment') return tr("僅適用於誤標，請填寫原因。不能用此操作代替真實退款；改回未付款後，金額仍永久鎖定。");
   if (action === 'fulfill') return order.shipping_method === 'pickup' ? tr("請確認已實際完成面交。登記後不能反向改回待履約。") : tr("請確認已實際寄出商品。這不代表物流已簽收，登記後不能反向改回待履約。");
-  if (action === 'refund') return tr`請先在 App 外完成整單退款 ${money(order.total_cents)}，再登記結果。本 App 不會發起退款；原金額及已發貨／交付事實會保留。不支援部分退款。`;
-  return tr`取消 ${order.order_number}（${money(order.total_cents)}）後會保留全部紀錄，不能重新啟用，亦不退還建立額度。`;
+  if (action === 'refund') return tr`請先在 App 外完成整單退款 ${orderMoney(order.total_cents,order.currency)}，再登記結果。本 App 不會發起退款；原金額及已發貨／交付事實會保留。不支援部分退款。`;
+  return tr`取消 ${order.order_number}（${orderMoney(order.total_cents,order.currency)}）後會保留全部紀錄，不能重新啟用，亦不退還建立額度。`;
 }
 
 export default function OrderDetailScreen() {
@@ -34,27 +35,27 @@ export default function OrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>(); const router = useRouter();
   const { store, version } = useApp();
   const { fontScale } = useWindowDimensions();
-  const [data, setData] = useState<StoredOrderDetail | null>(null);
+  const [data, setData] = useState<CurrencyOrderDetail | null>(null);
   const [error, setError] = useState(''); const [retry, setRetry] = useState(0);
-  const [pending, setPending] = useState<{ action: Action; order: Order } | null>(null);
-  const [productSeed,setProductSeed] = useState<ProductInput | null>(null),[catalogMessage,setCatalogMessage] = useState('');
+  const [pending, setPending] = useState<{ action: Action; order: CurrencyOrder } | null>(null);
+  const [productSeed,setProductSeed] = useState<OrderProductSeed | null>(null),[catalogMessage,setCatalogMessage] = useState('');
   const [reason, setReason] = useState(''); const [operationError, setOperationError] = useState('');
   const [busy, setBusy] = useState(false); const lock = useRef(false);
   useEffect(() => {
     let active = true;
-    store.getStoredOrder(id).then((detail) => { if (active) { setData(detail); setError(''); } }).catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
+    store.getCurrencyOrder(id).then((detail) => { if (active) { setData(detail); setError(''); } }).catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; };
   }, [store, version, id, retry]);
   async function confirm() {
-    if (!pending || lock.current) return;
+    if (!pending || pending.order.id!==id || lock.current) return;
     lock.current = true; setBusy(true); setOperationError('');
     try {
-      await store.changeStatus(id, pending.order.revision, pending.action, reason);
+      await store.changeCurrencyOrderStatus(pending.order.id, pending.order.revision, pending.action, reason);
       setPending(null); setReason('');
     } catch (cause) { setOperationError(errorMessage(cause)); }
     finally { lock.current = false; setBusy(false); }
   }
-  if (!data) return error ? <View style={s.content}><ErrorNotice message={trMessage(error)} retry={() => setRetry((v) => v + 1)} /><Button secondary title={tr("返回訂單")} onPress={() => router.replace('/')} /></View> : <Loading />;
+  if (!data || data.order.id!==id) return error ? <View style={s.content}><ErrorNotice message={trMessage(error)} retry={() => setRetry((v) => v + 1)} /><Button secondary title={tr("返回訂單")} onPress={() => router.replace('/')} /></View> : <Loading />;
   const order = data.order;
   const inconsistent = data.financialState === 'inconsistent';
   const actions = inconsistent ? [] : availableActions(order);
@@ -70,7 +71,7 @@ export default function OrderDetailScreen() {
             <Text accessibilityRole="header" style={d.buyer}>{order.buyer_identifier}</Text>
             <Text style={e.caption}>{order.shop_name_snapshot || tr("建立時未填寫店舖名稱")}</Text>
           </View>
-          <View style={{ gap: 2, maxWidth: '100%' }}><Text style={e.caption}>{tr`應付總額`}</Text><Text style={[e.numeric, d.summaryAmount]}>{money(order.total_cents)}</Text></View>
+          <View style={{ gap: 2, maxWidth: '100%' }}><Text style={e.caption}>{tr`應付總額`}</Text><Text style={[e.numeric, d.summaryAmount]}>{orderMoney(order.total_cents,order.currency)}</Text></View>
         </View>
         <OrderStates order={order} />
         <View style={[e.rowWrap, { justifyContent: 'space-between' }]}>
@@ -84,26 +85,27 @@ export default function OrderDetailScreen() {
         {data.items.map((item, index) => <View key={item.id}>
           {index > 0 && <View style={[e.divider, { marginHorizontal: 14 }]} />}
           <View style={d.itemRow}><View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-            <Text style={e.body}>{item.name_snapshot}</Text><Text style={e.caption}>{money(item.unit_price_cents)} × {item.quantity}</Text>
-          </View><Text style={[e.numeric, { maxWidth: '35%' }]}>{money(item.line_total_cents)}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={tr`將 ${item.name_snapshot} 儲存為常用商品`} onPress={()=>{setCatalogMessage('');setProductSeed({name:item.name_snapshot,price:productPriceInput(item.unit_price_cents)});}} style={({pressed})=>[e.iconButton,pressed&&e.pressed]}><Ionicons name="star-outline" size={18} color={color.muted}/></Pressable></View>
+            <Text style={e.body}>{item.name_snapshot}</Text><Text style={e.caption}>{orderMoney(item.unit_price_cents,order.currency)} × {item.quantity}</Text>
+          </View><Text style={[e.numeric, { maxWidth: '35%' }]}>{orderMoney(item.line_total_cents,order.currency)}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={tr`將 ${item.name_snapshot} 儲存為常用商品`} onPress={()=>{setCatalogMessage('');setProductSeed({name:item.name_snapshot,currency:order.currency,unitMinor:item.unit_price_cents});}} style={({pressed})=>[e.iconButton,pressed&&e.pressed]}><Ionicons name="star-outline" size={18} color={color.muted}/></Pressable></View>
         </View>)}
         <View style={e.divider} />
         <View style={[e.inset, { gap: 8 }]}>
-          <AmountRow label={tr("商品小計")} value={money(order.subtotal_cents)} />
-          <AmountRow label={tr("固定折扣")} value={`−${money(order.discount_cents)}`} />
-          <AmountRow label={tr("商家運費")} value={money(order.shipping_cents)} />
-          <View style={[e.divider, { marginVertical: 4 }]} /><AmountRow label={tr("應付總額")} value={money(order.total_cents)} total />
+          <AmountRow label={tr("商品小計")} value={orderMoney(order.subtotal_cents,order.currency)} />
+          <AmountRow label={tr("固定折扣")} value={`−${orderMoney(order.discount_cents,order.currency)}`} />
+          <AmountRow label={tr("商家運費")} value={orderMoney(order.shipping_cents,order.currency)} />
+          <View style={[e.divider, { marginVertical: 4 }]} /><AmountRow label={tr("應付總額")} value={orderMoney(order.total_cents,order.currency)} total />
         </View>
         <View style={e.divider} />
         <View style={e.inset}><AmountRow label={tr("配送方式")} value={tr(shippingText[order.shipping_method])} />
           {order.shipping_method === 'sf_collect' && <Text style={e.caption}>{tr`買家另向順豐支付運費，不計入商家應收；商品貨款仍需先付。`}</Text>}
-          {order.payment_status === 'refunded' && <Text style={e.error}>{tr`已登記整單退款 ${money(order.refunded_amount_cents!)}。原金額與履約紀錄保留。`}</Text>}
+          {order.payment_status === 'refunded' && <Text style={e.error}>{tr`已登記整單退款 ${orderMoney(order.refunded_amount_cents!,order.currency)}。原金額與履約紀錄保留。`}</Text>}
           {!!order.note && <><View style={e.divider} /><Text style={e.fieldLabel}>{tr`訂單備註`}</Text><Text style={e.body}>{order.note}</Text></>}
         </View>
       </View>
-      <OrderPaymentSection value={data.payment} readOnly />
-      {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={editable(order, data.financialState)} createNotice /> :
+      <OrderPaymentSection currency={order.currency} value={data.payment} readOnly />
+      {order.currency!=='HKD' ? <View style={[e.surface,e.inset]}><Text style={e.caption}>{trMessage(CURRENCY_NOTICE_UNAVAILABLE)}</Text></View> :
+        data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={editable(order, data.financialState)} createNotice /> :
         <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
       {actions.length > 0 && <View style={{ gap: 10 }}><SectionHeading title={tr("跟進訂單")} />
         <Text style={e.caption}>{tr`手動登記事實；App 不核實到帳、不寄貨，亦不執行退款。`}</Text>
@@ -129,7 +131,7 @@ export default function OrderDetailScreen() {
         </View>)}
       </View>
     </ScrollView>
-    {productSeed && <ProductEditorModal initial={productSeed} onClose={()=>setProductSeed(null)} onSaved={()=>{setProductSeed(null);setCatalogMessage('已另存為常用商品，原訂單保持不變。');}}/>}
+    {productSeed && <ProductEditorModal orderSeed={productSeed} onClose={()=>setProductSeed(null)} onSaved={()=>{setProductSeed(null);setCatalogMessage('已另存為常用商品，原訂單保持不變。');}}/>}
     <Modal visible={!!pending} presentationStyle="pageSheet" animationType="slide" onRequestClose={() => { if (!busy) setPending(null); }}>
       <SafeAreaView style={s.page}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>

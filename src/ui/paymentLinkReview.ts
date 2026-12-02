@@ -1,13 +1,17 @@
+import type { CurrencyCode } from '../domain/staged/currency.ts';
+import { currencyOrderInput } from '../domain/currencyOrder.ts';
+import type { CurrencyOrderInput } from '../domain/currencyOrder.ts';
 import type { LinkCommitOptions, LinkReviewTarget, OrderWriteInput } from '../data/paymentLinkData.ts';
 import { copyOrderWriteInput } from '../data/paymentLinkData.ts';
 import { paymentLinkEditorKey } from './paymentLinkEditor.ts';
 
 export interface ReviewDetails {
   reviewId: string; serviceName: string; accountName: string; paymentUrl: string; displayHost: string;
-  totalMinor: number; currency: 'HKD'; expiresAtMs: number;
+  totalMinor: number; currency: CurrencyCode; minorUnitDigits?: 0 | 2; expiresAtMs: number;
 }
 interface ReviewPort {
   preparePaymentLinkReview(target: LinkReviewTarget, input: OrderWriteInput): Promise<ReviewDetails>;
+  prepareCurrencyPaymentLinkReview?(target:LinkReviewTarget,input:CurrencyOrderInput):Promise<ReviewDetails>;
   confirmPaymentLinkReview(id: string): Promise<{ confirmationToken: string }>;
   cancelPaymentLinkReview(id: string): Promise<void>;
 }
@@ -38,22 +42,26 @@ export class PaymentLinkReviewController {
   tick() {
     if (this.state.details && this.now() >= this.state.details.expiresAtMs) this.invalidate('expired');
   }
-  async prepare(target: LinkReviewTarget, input: OrderWriteInput) {
+  async prepare(target: LinkReviewTarget, input: OrderWriteInput, currency?:CurrencyCode) {
     if (['preparing','confirming'].includes(this.state.phase)) return;
     this.invalidate('idle');
-    const epoch = this.epoch; this.key = paymentLinkEditorKey(input);
+    const epoch = this.epoch; this.key = paymentLinkEditorKey(input,currency);
     this.publish('preparing');
     try {
-      const details = await this.port.preparePaymentLinkReview(target, copyOrderWriteInput(input));
+      const captured=copyOrderWriteInput(input);
+      const details = currency && this.port.prepareCurrencyPaymentLinkReview
+        ? await this.port.prepareCurrencyPaymentLinkReview(target,currencyOrderInput(captured,currency))
+        : await this.port.preparePaymentLinkReview(target,captured);
+      if(details.currency!==(currency??'HKD')) {this.revoke(details.reviewId);throw new Error('Review currency mismatch');}
       if (epoch !== this.epoch) { this.revoke(details.reviewId); return; }
       this.publish('review', details); this.tick();
     } catch { if (epoch === this.epoch) this.invalidate('error'); }
   }
   // Called only by the review modal's explicit confirmation button.
-  async confirm(input: OrderWriteInput) {
+  async confirm(input: OrderWriteInput, currency?:CurrencyCode) {
     this.tick();
     if (this.state.phase !== 'review' || !this.state.details) return;
-    if (this.key !== paymentLinkEditorKey(input)) { this.invalidate(); return; }
+    if (this.key !== paymentLinkEditorKey(input,currency)) { this.invalidate(); return; }
     const epoch = this.epoch, details = this.state.details;
     this.publish('confirming');
     try {
@@ -62,9 +70,9 @@ export class PaymentLinkReviewController {
       this.token = result.confirmationToken; this.publish('confirmed'); this.tick();
     } catch { if (epoch === this.epoch) this.invalidate('error'); }
   }
-  commitOptions(input: OrderWriteInput): LinkCommitOptions {
+  commitOptions(input: OrderWriteInput, currency?:CurrencyCode): LinkCommitOptions {
     this.tick();
-    if (this.key !== paymentLinkEditorKey(input) && this.token) this.invalidate();
+    if (this.key !== paymentLinkEditorKey(input,currency) && this.token) this.invalidate();
     return this.state.phase === 'confirmed' && this.token ? { paymentLinkConfirmationToken: this.token } : {};
   }
 }

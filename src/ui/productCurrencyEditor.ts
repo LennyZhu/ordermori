@@ -2,7 +2,6 @@ import type { CurrencyCode } from '../domain/staged/currency.ts';
 import { getCurrencyDefinition } from '../domain/staged/currency.ts';
 import { moneyFromMinor, moneyInputText } from '../domain/staged/money.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
-import { DomainError, errorMessage } from '../domain/model.ts';
 
 export interface ProductCurrencyDraft {name:string;price:string;currency:CurrencyCode;fixed:boolean}
 export function productCurrencyDraft(defaultCurrency:CurrencyCode, product?:CatalogProduct, initial?:ProductInput):ProductCurrencyDraft {
@@ -24,8 +23,8 @@ export function applyProductCurrency(draft:ProductCurrencyDraft,expected:Pick<Pr
   const decision=productCurrencyDecision(draft,next);
   return decision==='switch'||decision==='confirm'?{...draft,currency:next,price:''}:draft;
 }
-export function legacyOrderCurrencyMessage(cause:unknown):string {
-  return cause instanceof DomainError && cause.code==='currency_unavailable'
-    ? '此開發階段尚未開放非 HKD 訂單編輯。請到「預設貨幣」選用 HKD 後新增訂單；已有 HKD 草稿及訂單不受影響。'
-    : errorMessage(cause);
+export interface OrderProductSeed {name:string;currency:CurrencyCode;unitMinor:number}
+export function orderProductDraft(seed:OrderProductSeed):ProductCurrencyDraft {
+  const {code}=getCurrencyDefinition(seed.currency);
+  return {name:seed.name,price:moneyInputText(moneyFromMinor(code,seed.unitMinor)),currency:code,fixed:true};
 }

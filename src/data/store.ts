@@ -1,17 +1,18 @@
-import { assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency } from '../domain/currencyOrder.ts';
-import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail } from '../domain/currencyOrder.ts';
+import { assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
+import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail, CurrencyHomeData } from '../domain/currencyOrder.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
-import { moneyFromMinor, moneyInputText } from '../domain/staged/money.ts';
+import { isSupportedCurrency } from '../domain/staged/currency.ts';
+import { moneyFromMinor } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
-import { normalizeProduct, normalizeCurrencyProduct } from '../domain/catalog.ts';
+import { normalizeProduct, normalizeCurrencyProduct, appendCurrencyCatalogProduct } from '../domain/catalog.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
 import { DomainError, blankInput, countChars, editable, evaluate, financialProtectionMessage, financialState, transition } from '../domain/model.ts';
 import { freeEntitlements } from '../domain/pro.ts';
 import type { EntitlementAccess } from '../domain/pro.ts';
 import { freeOrderPermission } from '../domain/quota.ts';
 import { monthlyQuota } from './monthlyQuota.ts';
-import type { Action, Filter, History, HomeData, Order, OrderInput, OrderItem, Shop } from '../domain/model.ts';
+import type { Action, Filter, FormItem, History, HomeData, Order, OrderInput, OrderItem, Shop } from '../domain/model.ts';
 import { hasOptionalPayee, isQrPaymentKind, isPaymentKind, normalizePayment, paymentStatus, snapshotOf } from '../domain/payment.ts';
 import type { QrPaymentKind, PaymentAsset, PaymentChoice, PaymentInput, PaymentKind, PaymentMethod, PaymentSettings, PaymentSnapshot, QrState } from '../domain/payment.ts';
 import { buildNotice, defaultNoticePreferences, noticeSourceKey, noticeFileLocale, noticeFileBranding, NOTICE_TEMPLATES } from '../domain/notice.ts';
@@ -40,6 +41,8 @@ interface PaymentRow { id: string; shop_id: string; kind: PaymentKind; payload: 
 interface AssetRow { id: string; shop_id: string; kind: QrPaymentKind; relative_path: string; mime: PaymentAsset['mime']; byte_count: number; sha256: string; width: number; height: number }
 interface LinkMethodRow { id: string; shop_id: string; kind: 'payment_link'; payload: string; revision: number; updated_at: string }
 interface LinkReview { target: LinkReviewTarget; key: string; editSeq: number | null; sourceHash: string; expires: number; token: string | null }
+
+export const CURRENCY_NOTICE_UNAVAILABLE='此開發階段暫未支援非 HKD 訂單的付款通知、圖片輸出及複製。';
 
 export class OrderStore {
   private paused = false;
@@ -241,32 +244,33 @@ export class OrderStore {
     }
     return {...envelope,requestId:row.request_id,shopId:row.shop_id,editSeq:row.edit_seq};
   }
-  async openCurrencyDraft():Promise<CurrencyDraft> {
+  async openCurrencyDraft():Promise<CurrencyDraft & { usesDefault: boolean }> {
     return this.enqueue(()=>this.atomic(async()=>{
       const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1');
       if(row) {
         if(row.shop_id!==state.active_shop_id) throw currencyError();
         for(const [id,review] of this.linkReviews) if('requestId' in review.target && review.target.requestId===row.request_id) this.linkReviews.delete(id);
-        return this.currencyDraftRow(row);
+        return {...this.currencyDraftRow(row),usesDefault:false};
       }
       const shop=await this.db.first<{default_currency:string}>('SELECT default_currency FROM shops WHERE id=?',[state.active_shop_id]);
       const currency=supportedCurrency(shop?.default_currency),input:OrderWriteInput=blankInput(this.newId());
       const defaultRow=await this.db.first<PaymentRow>('SELECT m.* FROM payment_methods m JOIN shop_payment_defaults d ON d.method_id=m.id AND d.shop_id=m.shop_id WHERE m.shop_id=?',[state.active_shop_id]);
-      const choice=defaultRow && (currency==='HKD' || defaultRow.kind==='bank')?await this.paymentChoice(this.paymentFromRow(defaultRow)):null;
+      const choice=defaultRow && paymentSupportsCurrency(defaultRow.kind,currency)?await this.paymentChoice(this.paymentFromRow(defaultRow)):null;
       input.payment=choice?.status==='ready'?choice.snapshot:null;
       const envelope:CurrencyDraftEnvelope={version:3,currency,minorUnitDigits:moneyFromMinor(currency,0).minorUnitDigits,input};
       const requestId=this.newId();
       await this.db.run(`INSERT INTO drafts(id,shop_id,request_id,edit_seq,payload,is_active,updated_at) VALUES(1,?,?,0,?,1,?)
         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,request_id=excluded.request_id,edit_seq=0,payload=excluded.payload,is_active=1,updated_at=excluded.updated_at`,[state.active_shop_id,requestId,JSON.stringify(envelope),this.now()]);
-      this.emit();return {...envelope,requestId,shopId:state.active_shop_id,editSeq:0};
+      this.emit();return {...envelope,requestId,shopId:state.active_shop_id,editSeq:0,usesDefault:true};
     }));
   }
-  async saveCurrencyDraft(requestId:string,editSeq:number,value:CurrencyDraftEnvelope) {
+  async saveCurrencyDraft(requestId:string,editSeq:number,value:CurrencyDraftEnvelope,expectedEditSeq?:number) {
     const serialized=JSON.stringify(value);
     return this.enqueue(()=>this.atomic(async()=>{
       const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
       if(!Number.isSafeInteger(editSeq) || editSeq<0) throw currencyError();
       if(!row || row.edit_seq>editSeq) return false;
+      if(expectedEditSeq!==undefined && (row.edit_seq!==expectedEditSeq || editSeq<=expectedEditSeq)) return false;
       const before=this.currencyDraftRow(row),next=captureCurrencyDraft(JSON.parse(serialized),state.active_shop_id);
       if((next.currency!==before.currency || next.minorUnitDigits!==before.minorUnitDigits) && (!pristineCurrencyDraft(before) || !pristineCurrencyDraft(next))) throw currencyError();
       if(next.input.payment?.kind==='payment_link') {
@@ -277,19 +281,46 @@ export class OrderStore {
       this.emit();return true;
     }));
   }
+  async changeDraftCurrency(requestId:string, expectedEditSeq:number, source:CurrencyOrderInput, currency:CurrencyCode):Promise<CurrencyDraft> {
+    const captured=captureCurrencyInput({...source,input:{...source.input,payment:undefined}});
+    currency=supportedCurrency(currency);
+    const result=await this.enqueue(async()=>{
+      const updated=await this.atomic(async()=>{
+        const state=await this.state();
+        const row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
+        if(!row || row.edit_seq!==expectedEditSeq || !Number.isSafeInteger(expectedEditSeq+1)) throw currencyError();
+        const before=this.currencyDraftRow(row);
+        if(before.currency!==captured.currency || before.minorUnitDigits!==captured.minorUnitDigits || currency===before.currency) throw currencyError();
+        const next=resetDraftCurrency(captured.input,currency),editSeq=expectedEditSeq+1;
+        await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1',[JSON.stringify(next),editSeq,this.now()]);
+        return {...next,requestId,shopId:state.active_shop_id,editSeq};
+      });
+      // Revoke after a successful commit while the Store still owns the queue.
+      for(const [id,review] of this.linkReviews) if('requestId' in review.target && review.target.requestId===requestId) this.linkReviews.delete(id);
+      return updated;
+    });
+    this.emit();return result;
+  }
   async addCurrencyProduct(requestId:string,editSeq:number,productId:string,productRevision:number,rowId:string):Promise<CurrencyDraft> {
     return this.enqueue(()=>this.atomic(async()=>{
       const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
       if(!row || row.edit_seq!==editSeq) throw currencyError();
       const draft=this.currencyDraftRow(row),product=await this.db.first<CatalogProduct>('SELECT * FROM catalog_products WHERE id=? AND shop_id=?',[productId,state.active_shop_id]);
-      if(!product || product.revision!==productRevision || product.currency!==draft.currency || !rowId || draft.input.items.some(i=>i.id===rowId)) throw currencyError();
-      const items=[...draft.input.items];
-      if(items.length===1 && !items[0].name.trim() && !items[0].price.trim() && items[0].quantity==='1') items.pop();
-      if(items.length>=20) throw currencyError();
-      items.push({id:rowId,name:product.name,quantity:'1',price:moneyInputText(moneyFromMinor(draft.currency,product.unit_price_cents))});
-      const next:CurrencyDraftEnvelope={version:3,currency:draft.currency,minorUnitDigits:draft.minorUnitDigits,input:{...draft.input,items}};
+      if(!product || product.revision!==productRevision) throw currencyError();
+      const next:CurrencyDraftEnvelope={version:3,currency:draft.currency,minorUnitDigits:draft.minorUnitDigits,
+        input:appendCurrencyCatalogProduct(draft.input,product,rowId,draft.currency)};
       await this.db.run('UPDATE drafts SET payload=?,edit_seq=edit_seq+1,updated_at=? WHERE id=1',[JSON.stringify(next),this.now()]);
       this.emit();return {...next,requestId,shopId:state.active_shop_id,editSeq:editSeq+1};
+    }));
+  }
+  async pickProductForOrder(id:string, revision:number, productId:string, productRevision:number, rowId:string, items:FormItem[]) {
+    const captured=items.map(item=>({...item}));
+    return this.enqueue(()=>this.atomic(async()=>{
+      const order=await this.ownedOrder(id),protection=await this.orderFinancialState(order);
+      if(order.revision!==revision || !editable(order,protection)) throw currencyError();
+      const product=await this.db.first<CatalogProduct>('SELECT * FROM catalog_products WHERE id=? AND shop_id=?',[productId,order.shop_id]);
+      if(!product || product.revision!==productRevision) throw currencyError();
+      return appendCurrencyCatalogProduct({items:captured},product,rowId,currencyContext(order).currency).items;
     }));
   }
   async saveShop(name: string, description: string) {
@@ -535,6 +566,9 @@ export class OrderStore {
   private async noticeContext(id: string): Promise<NoticeContext> {
     const order = await this.ownedOrder(id);
     const currency = await this.db.first<{ currency: string }>('SELECT currency FROM orders WHERE id=? AND shop_id=?', [id, order.shop_id]);
+    if (isSupportedCurrency(currency?.currency) && currency.currency !== 'HKD') {
+      throw new DomainError('notice_currency', CURRENCY_NOTICE_UNAVAILABLE);
+    }
     if (currency?.currency !== 'HKD') throw new DomainError('notice', '付款通知設定不支援。');
     const payment = await this.readOrderPayment(order);
     const preferences = await this.db.first<{ template: NoticePreferences['template']; locale: 'zh-HK'; output_locale?: NoticePreferences['locale']; include_note: number; note_snapshot: string; revision: number; hide_branding?: number }>('SELECT * FROM notice_preferences WHERE order_id=? AND shop_id=?', [id, order.shop_id]);
@@ -619,7 +653,7 @@ export class OrderStore {
   async completeNoticeShopSnapshot(id: string, expected: number, confirmed: Pick<Shop, 'name' | 'description'>) {
     return this.enqueue(async () => {
       await this.atomic(async () => {
-        const order = await this.ownedOrder(id); const shop = await this.db.first<Shop>('SELECT * FROM shops WHERE id=?', [order.shop_id]);
+        const order = await this.ownedOrder(id); assertHkdRecord(order); const shop = await this.db.first<Shop>('SELECT * FROM shops WHERE id=?', [order.shop_id]);
         const protection = await this.orderFinancialState(order);
         if (protection === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
         if (!editable(order, protection) || order.revision !== expected || order.shop_name_snapshot.trim()) throw new DomainError('locked', '只可明確補齊仍可編輯、且缺少名稱的訂單；原有快照未變更。');
@@ -655,6 +689,16 @@ export class OrderStore {
     return this.enqueue(async () => { const order = await this.ownedOrder(id); await this.db.run('DELETE FROM notice_files WHERE id=? AND order_id=? AND shop_id=?', [fileId, id, order.shop_id]); });
   }
   async getHome(search = '', filter: Filter = 'all'): Promise<HomeData> {
+    return this.readHome(search,filter,false);
+  }
+  async getCurrencyHome(search = '', filter: Filter = 'all'):Promise<CurrencyHomeData> {
+    const home=await this.readHome(search,filter,true);
+    return {...home,orders:home.orders.map(order=>{
+      const context=currencyContext(order);
+      return {...order,currency:context.currency,minor_unit_digits:context.minorUnitDigits};
+    })};
+  }
+  private async readHome(search:string,filter:Filter,multi:boolean):Promise<HomeData> {
     return this.enqueue(async () => {
       const state = await this.state();
       const quota = await this.atomic(() => monthlyQuota(this.db, this.now()));
@@ -664,10 +708,10 @@ export class OrderStore {
         completed: "order_status='active' AND payment_status='paid' AND fulfillment_status!='pending'",
         refunded: "payment_status='refunded'", cancelled: "order_status='cancelled'",
       };
-      if (await this.db.first("SELECT id FROM orders WHERE shop_id=? AND currency!='HKD' LIMIT 1",[state.active_shop_id])) throw currencyUnavailable();
+      if (!multi && await this.db.first("SELECT id FROM orders WHERE shop_id=? AND currency!='HKD' LIMIT 1",[state.active_shop_id])) throw currencyUnavailable();
       const escaped = search.trim().replace(/[\\%_]/g, '\\$&');
       const orders = await this.db.all<Order>(`SELECT * FROM orders WHERE shop_id=? AND (${clauses[filter]}) AND (buyer_identifier LIKE ? ESCAPE '\\' OR order_number LIKE ? ESCAPE '\\') ORDER BY created_at DESC,order_number DESC`, [state.active_shop_id, `%${escaped}%`, `%${escaped}%`]);
-      orders.forEach(assertHkdRecord);
+      if(!multi) orders.forEach(assertHkdRecord);
       const counts = await this.db.first<{ unpaid: number; fulfillment: number }>(`SELECT
         COALESCE(SUM(CASE WHEN order_status='active' AND payment_status='unpaid' AND fulfillment_status='pending' THEN 1 ELSE 0 END),0) AS unpaid,
         COALESCE(SUM(CASE WHEN order_status='active' AND payment_status='paid' AND fulfillment_status='pending' THEN 1 ELSE 0 END),0) AS fulfillment
@@ -679,6 +723,13 @@ export class OrderStore {
   }
   async getQuota() {
     return this.enqueue(async () => { const quota = await this.atomic(() => monthlyQuota(this.db, this.now())); return { ...quota, canCreate: this.entitlements.current().unlimited && !quota.clockRollback || quota.canCreate }; });
+  }
+  async getCurrencyDraftInput():Promise<CurrencyDraftEnvelope['input']|null> {
+    return this.enqueue(async()=>{
+      const state=await this.state();
+      const row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND shop_id=?',[state.active_shop_id]);
+      return row?this.currencyDraftRow(row).input:null;
+    });
   }
   // Read-only homepage projection; never opens, creates or updates a draft.
   async getDraftInput(): Promise<DataDraft['input'] | null> {
@@ -780,7 +831,7 @@ export class OrderStore {
   }
   private async createOrderCore(requestId: string, input: OrderWriteInput, options: LinkCommitOptions, currencyInput?: CurrencyOrderInput): Promise<string> {
     input = copyOrderWriteInput(input);
-    const token = options.paymentLinkConfirmationToken;
+    const {paymentLinkConfirmationToken:token,expectedDraftEditSeq}=options;
     return this.enqueue(async () => {
       const grant = await this.entitlements.refresh();
       let usedLinkToken = false;
@@ -795,6 +846,7 @@ export class OrderStore {
         const active = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?', [requestId, state.active_shop_id]);
         if (!active) throw new DomainError('draft', '草稿已轉換或關閉，請返回訂單列表。');
         if (await this.db.first('SELECT request_id FROM quota_events WHERE request_id=?', [requestId])) throw new DomainError('request_created', '這份草稿已曾建立正式訂單；還原不會重發建立次數，請另開新草稿。');
+        if(currencyInput && expectedDraftEditSeq!==undefined && active.edit_seq!==expectedDraftEditSeq) throw currencyError();
         const draft=this.currencyDraftRow(active);
         if (!currencyInput) assertHkdRecord({currency:draft.currency,minor_unit_digits:draft.minorUnitDigits});
         else if(currencyInput.currency!==draft.currency || currencyInput.minorUnitDigits!==draft.minorUnitDigits) throw currencyError();
