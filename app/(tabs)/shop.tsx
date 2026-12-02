@@ -1,3 +1,5 @@
+import { currencyName } from '../../src/ui/currencyPresentation';
+import type { CurrencyCode } from '../../src/domain/staged/currency';
 import { t, tr, trMessage } from "../../src/i18n";
 import { useLanguage } from "../../src/i18n/react";
 import { useEffect, useRef, useState } from 'react';
@@ -19,6 +21,7 @@ export default function ShopScreen() {
   const pro = usePro();
   const { store, version } = useApp();
   const router = useRouter();
+  const [currency,setCurrency]=useState<CurrencyCode|null|undefined>(undefined);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [loading, setLoading] = useState(true);
@@ -48,6 +51,11 @@ export default function ShopScreen() {
     store.getQuota().then((quota) => { if (active) { setCount(quota.used); setClockRollback(quota.clockRollback); } }).catch(() => { if (active) setCount(null); });
     return () => { active = false; };
   }, [store, version]);
+  useEffect(()=>{
+    let active=true;
+    store.getShopCurrency().then(value=>{if(active)setCurrency(value.currency);}).catch(()=>{if(active)setCurrency(null);});
+    return()=>{active=false;};
+  },[store,version]);
   async function save() {
     if (lock.current) return; lock.current = true; setBusy(true); setError(''); setSaved(false);
     try { await store.saveShop(name, description); setName(name.trim()); setSaved(true); }
@@ -79,6 +87,9 @@ export default function ShopScreen() {
             <Ionicons name="wallet-outline" size={21} color={color.ink} /><View style={{ flex: 1, minWidth: 0, gap: 3 }}><Text style={e.fieldLabel}>{tr`收款方式與官方二維碼`}</Text><Text style={e.caption}>{tr('FPS、PayMe、AlipayHK、WeChat Pay HK、銀行轉帳及付款連結')}</Text></View><Ionicons name="chevron-forward" size={16} color={color.muted} />
           </Pressable>
         </View>
+        <Pressable accessibilityRole="button" accessibilityLabel={currency?`${tr('預設貨幣')}，${currency} ${currencyName(currency)}`:tr('預設貨幣')} onPress={()=>router.push('/shop/currency')} style={({pressed})=>[e.surface,e.inset,e.row,pressed&&e.pressed]}>
+          <Ionicons name="cash-outline" size={21} color={color.ink}/><View style={{flex:1,minWidth:0,gap:3}}><Text style={e.fieldLabel}>{tr('預設貨幣')}</Text><Text style={e.caption}>{currency?`${currency} ${currencyName(currency)}`:currency===undefined?tr('正在讀取預設貨幣…'):tr('未能讀取預設貨幣，請點選重試。')}</Text></View><Ionicons name="chevron-forward" size={16} color={color.muted}/>
+        </Pressable>
         <View style={{ gap: 8 }}><SectionHeading title={tr("常用商品")} />
           <Pressable accessibilityRole="button" accessibilityLabel={tr("管理常用商品名稱與預設單價")} onPress={() => router.push('/shop/products')} style={({ pressed }) => [e.surface, e.inset, e.row, pressed && e.pressed]}>
             <Ionicons name="star-outline" size={21} color={color.ink} /><View style={{ flex: 1, gap: 3 }}><Text style={e.fieldLabel}>{tr`常用商品庫`}</Text><Text style={e.caption}>{tr`儲存名稱及單價，下次開單直接選用`}</Text></View><Ionicons name="chevron-forward" size={16} color={color.muted} />

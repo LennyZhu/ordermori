@@ -1,10 +1,10 @@
 import { assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency } from '../domain/currencyOrder.ts';
 import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail } from '../domain/currencyOrder.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
-import { parseMoney, moneyFromMinor, moneyInputText } from '../domain/staged/money.ts';
+import { moneyFromMinor, moneyInputText } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
-import { normalizeProduct } from '../domain/catalog.ts';
+import { normalizeProduct, normalizeCurrencyProduct } from '../domain/catalog.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
 import { DomainError, blankInput, countChars, editable, evaluate, financialProtectionMessage, financialState, transition } from '../domain/model.ts';
 import { freeEntitlements } from '../domain/pro.ts';
@@ -197,11 +197,11 @@ export class OrderStore {
       this.emit(); return {shopId,currency,revision:expectedRevision+1};
     }));
   }
-  async listCurrencyProducts(currency:CurrencyCode, search=''):Promise<(CatalogProduct & {currency:CurrencyCode})[]> {
-    currency=supportedCurrency(currency);
+  async listCurrencyProducts(currency:CurrencyCode|'all', search=''):Promise<(CatalogProduct & {currency:CurrencyCode})[]> {
+    if(currency!=='all') currency=supportedCurrency(currency);
     return this.enqueue(async()=>{
       const state=await this.state();
-      const rows=await this.db.all<CatalogProduct>('SELECT * FROM catalog_products WHERE shop_id=? AND currency=? AND instr(lower(name),lower(?))>0 ORDER BY name COLLATE NOCASE,id',[state.active_shop_id,currency,search.trim()]);
+      const rows=await this.db.all<CatalogProduct>("SELECT * FROM catalog_products WHERE shop_id=? AND (?='all' OR currency=?) AND instr(lower(name),lower(?))>0 ORDER BY name COLLATE NOCASE,id",[state.active_shop_id,currency,currency,search.trim()]);
       return rows.map(product=>({...product,currency:supportedCurrency(product.currency)}));
     });
   }
@@ -216,15 +216,13 @@ export class OrderStore {
   async saveCurrencyProduct(value:{version:1;currency:CurrencyCode;minorUnitDigits:0|2;name:string;price:string}, existing?:{id:string;revision:number},allowDuplicate=false) {
     const captured={...value};
     const currency=supportedCurrency(captured.currency);
-    let minor:number;
-    try { if(captured.version!==1 || moneyFromMinor(currency,0).minorUnitDigits!==captured.minorUnitDigits) throw currencyError(); minor=parseMoney(captured.price,currency).minor; }
-    catch {throw currencyError();}
-    const name=captured.name.trim();
-    if(!name || countChars(name)>120 || /[\x00-\x1f]/.test(name)) throw currencyError();
+    if(captured.version!==1 || moneyFromMinor(currency,0).minorUnitDigits!==captured.minorUnitDigits) throw currencyError();
+    const {name,cents:minor}=normalizeCurrencyProduct(captured);
     return this.enqueue(()=>this.atomic(async()=>{
       const state=await this.state(),old=existing?await this.db.first<CatalogProduct>('SELECT * FROM catalog_products WHERE id=? AND shop_id=?',[existing.id,state.active_shop_id]):null;
-      if(existing && (!old || old.revision!==existing.revision)) throw currencyError();
-      if(!allowDuplicate && await this.db.first('SELECT id FROM catalog_products WHERE shop_id=? AND currency=? AND lower(name)=lower(?) AND id!=?',[state.active_shop_id,currency,name,existing?.id??''])) throw currencyError();
+      if(existing && (!old || old.revision!==existing.revision)) throw new DomainError('conflict','商品已更新或移除，請重新開啟。你的輸入仍保留。');
+      if(old && old.currency!==currency) throw new DomainError('product_currency','已儲存商品的貨幣固定，請新增另一件商品。');
+      if(!allowDuplicate && await this.db.first('SELECT id FROM catalog_products WHERE shop_id=? AND currency=? AND lower(name)=lower(?) AND id!=?',[state.active_shop_id,currency,name,existing?.id??''])) throw new DomainError('product_duplicate','已有同名常用商品；你可以保留另一件，不會覆蓋原商品。');
       const id=old?.id??this.newId(),now=this.now();
       if(old) await this.db.run('UPDATE catalog_products SET name=?,unit_price_cents=?,currency=?,revision=revision+1,updated_at=? WHERE id=? AND shop_id=?',[name,minor,currency,now,id,state.active_shop_id]);
       else await this.db.run('INSERT INTO catalog_products(id,shop_id,name,unit_price_cents,currency,revision,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)',[id,state.active_shop_id,name,minor,currency,now,now]);

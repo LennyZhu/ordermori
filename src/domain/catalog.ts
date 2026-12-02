@@ -1,6 +1,9 @@
 import { DomainError, countChars, parseCents } from './model.ts';
 import type { OrderInput } from './model.ts';
 import { assertHkdRecord, assertLegacyCurrency } from './currencyOrder.ts';
+import { validateCurrencyPrecision } from './staged/currency.ts';
+import type { CurrencyCode } from './staged/currency.ts';
+import { parseMoney } from './staged/money.ts';
 
 export interface CatalogProduct {
   currency?: import('./staged/currency.ts').CurrencyCode;
@@ -8,6 +11,19 @@ export interface CatalogProduct {
   revision: number; created_at: string; updated_at: string;
 }
 export interface ProductInput { name: string; price: string }
+export interface CurrencyProductInput extends ProductInput { version:1; currency:CurrencyCode; minorUnitDigits:0|2 }
+export function normalizeCurrencyProduct(input:CurrencyProductInput) {
+  const definition=validateCurrencyPrecision(input.currency,input.minorUnitDigits);
+  if(input.version!==1) throw new DomainError('product_validation','商品資料無效，請重新選擇。');
+  const name=typeof input.name==='string'?input.name.trim():'',fields:Record<string,string>={};
+  if(!name || countChars(name)>120 || /[\x00-\x1f]/.test(name)) fields.name='請填寫 1 至 120 個字符的商品名稱，並移除換行。';
+  let cents=0;
+  try {cents=parseMoney(input.price,definition.code).minor;} catch {
+    fields.price=definition.minorUnitDigits===0?'請輸入非負整數單價，並保持在安全金額範圍內。':'請輸入非負單價，最多兩位小數，並保持在安全金額範圍內。';
+  }
+  if(Object.keys(fields).length) throw new DomainError('product_validation','請檢查商品名稱及單價。',fields);
+  return {name,cents,currency:definition.code};
+}
 export function validProductValues(name: unknown, cents: unknown): boolean {
   return typeof name === 'string' && name === name.trim() && countChars(name) >= 1 && countChars(name) <= 120 &&
     !/[\x00-\x1f]/.test(name) && Number.isSafeInteger(cents) && Number(cents) >= 0;

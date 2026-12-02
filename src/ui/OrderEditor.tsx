@@ -1,3 +1,4 @@
+import { legacyOrderCurrencyMessage } from './productCurrencyEditor';
 import { tr, trMessage } from "../i18n";
 import { useLanguage } from "../i18n/react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -114,7 +115,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
           current.current = editorFromDraft(draft.input); setForm(current.current); setDraftStatus('草稿已儲存在此 iPhone'); setError('');
         }
       }
-    })().catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
+    })().catch((cause: unknown) => { if (active) setError(legacyOrderCurrencyMessage(cause)); });
     return () => { active = false; alive.current = false; };
   }, [store, orderId, retry]);
   useFocusEffect(useCallback(() => () => {

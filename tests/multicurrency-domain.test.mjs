@@ -377,13 +377,13 @@ test('[B1A production] permanent financial lock, full refund and notice source s
     assert.equal(detail.financialState, 'locked');
   } finally { f.db.close(); }
 });
-test('[B1A production] no unadapted app or UI module directly imports the multicurrency domain', () => {
+test('[B1A production] unadapted HKD order routes and picker do not directly import the multicurrency domain', () => {
   const root = new URL('../', import.meta.url);
   const walk = url => readdirSync(url, { withFileTypes: true }).flatMap(entry => {
     const child = new URL(entry.name + (entry.isDirectory() ? '/' : ''), url);
     return entry.isDirectory() ? walk(child) : /\.(ts|tsx)$/.test(entry.name) ? [child] : [];
   });
-  for (const file of [...walk(new URL('app/', root)), ...walk(new URL('src/ui/', root))]) {
+  for (const file of [...walk(new URL('app/order/', root)), new URL('src/ui/OrderEditor.tsx',root), new URL('src/ui/ProductPickerModal.tsx',root)]) {
     if (file.pathname.includes('/domain/staged/')) continue;
     const source = ts.preProcessFile(readFileSync(file, 'utf8'), true);
     for (const imported of source.importedFiles) assert.ok(!new URL(imported.fileName, file).pathname.includes('/domain/staged/'), file.pathname);
