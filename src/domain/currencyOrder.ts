@@ -4,16 +4,16 @@ import type { OrderWriteInput, LinkDraftInput, StoredOrderDetail } from '../data
 import { copyOrderWriteInput, validateLinkDraft } from '../data/paymentLinkData.ts';
 import { normalizePayment } from './payment.ts';
 import { getCurrencyDefinition, validateCurrencyPrecision } from './staged/currency.ts';
-import type { CurrencyCode } from './staged/currency.ts';
+import type { CurrencyCode, CurrencyPrecision } from './staged/currency.ts';
 import { moneyFromMinor, moneyInputText, parseMoney } from './staged/money.ts';
 import { StagedMoneyError } from './staged/errors.ts';
 import { calculateOrderAmounts } from './staged/orderAmounts.ts';
 
 export const currencyError = () => new DomainError('currency_data', '幣種或金額資料不一致，未變更任何資料。');
 export const currencyUnavailable = () => new DomainError('currency_unavailable', '此版本頁面暫未支援此幣種，請保留資料並稍後重試。');
-export function currencyContext(value: { currency?: unknown; minor_unit_digits?: unknown }) {
+export function currencyContext(value: { currency?: unknown; minor_unit_digits?: unknown }): CurrencyPrecision {
   const currency = value.currency === undefined ? 'HKD' : value.currency, minorUnitDigits = value.minor_unit_digits === undefined && currency === 'HKD' ? 2 : value.minor_unit_digits;
-  try { const definition = validateCurrencyPrecision(currency, minorUnitDigits); return { currency: definition.code, minorUnitDigits: definition.minorUnitDigits }; }
+  try { const definition = validateCurrencyPrecision(currency, minorUnitDigits); return { currency: definition.code, minorUnitDigits: definition.minorUnitDigits } as CurrencyPrecision; }
   catch { throw currencyError(); }
 }
 export function assertHkdRecord(value: { currency?: unknown; minor_unit_digits?: unknown }) {

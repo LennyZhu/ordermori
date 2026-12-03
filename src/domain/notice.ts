@@ -85,13 +85,8 @@ export function noticeProblems(context: NoticeContext): string[] {
   return problems;
 }
 export function buildNotice(context: NoticeContext): NoticeDocument {
-  const { currency } = currencyContext(context.detail.order);
-  if (currency !== 'HKD') {
-    const precision: NoticeCurrencyV3 = currency === 'TWD'
-      ? { currency: 'TWD', minorUnitDigits: 2 }
-      : { currency, minorUnitDigits: 0 };
-    return buildCurrencyNotice(context, precision);
-  }
+  const precision = currencyContext(context.detail.order);
+  if (precision.currency !== 'HKD') return buildCurrencyNotice(context, precision);
   return isLegacyNoticeContext(context) ? buildLegacyNotice(context) : buildLinkNotice(context);
 }
 function isLegacyNoticeContext(context: NoticeContext): context is LegacyNoticeContext { return context.detail.payment?.kind !== 'payment_link'; }

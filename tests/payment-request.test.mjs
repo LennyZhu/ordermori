@@ -201,10 +201,10 @@ test('[B3B React SSR/native adapters] both templates retain the full V3 strings 
   const f = await setup({ service: 'S'.repeat(120) });
   try {
     const link = await f.store.getNoticeContext(f.id), longName = '長品名'.repeat(40), max = Number.MAX_SAFE_INTEGER;
-    const amounts = { TWD: 'NT$90,071,992,547,409.91', JPY: '¥9,007,199,254,740,991', KRW: '₩9,007,199,254,740,991' };
+    const amounts = { CNY: 'CN¥90,071,992,547,409.91', TWD: 'NT$90,071,992,547,409.91', JPY: '¥9,007,199,254,740,991', KRW: '₩9,007,199,254,740,991' };
     for (const currency of Object.keys(amounts)) for (const kind of ['bank', 'payment_link']) {
       const c = kind === 'bank' ? legacyNoticeContext('bank', 'editorial', 'zh-HK', false) : structuredClone(link);
-      const digits = currency === 'TWD' ? 2 : 0, o = c.detail.order;
+      const digits = currency === 'TWD' || currency === 'CNY' ? 2 : 0, o = c.detail.order;
       Object.assign(o, { currency, minor_unit_digits: digits, subtotal_cents: max, total_cents: max, shipping_method: 'included', shipping_cents: 0, discount_cents: 0 });
       const first = c.detail.items[0];
       c.detail.items = [{ ...first, position: 0, name_snapshot: longName, quantity: 1, unit_price_cents: max, line_total_cents: max },

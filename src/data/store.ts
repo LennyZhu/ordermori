@@ -4,6 +4,7 @@ import type { CurrencyCode } from '../domain/staged/currency.ts';
 import { moneyFromMinor } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
+import { CNY_MIGRATION } from './cnyMigration.ts';
 import { normalizeProduct, normalizeCurrencyProduct, appendCurrencyCatalogProduct } from '../domain/catalog.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
 import { DomainError, blankInput, countChars, editable, evaluate, financialProtectionMessage, financialState, transition } from '../domain/model.ts';
@@ -104,7 +105,7 @@ export class OrderStore {
         // finish a migration between our version check and migration loop.
         version = (await this.db.first<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
         if (version > SCHEMA_VERSION) throw new DomainError('version', '此資料由較新版本建立，請更新 App；不會重建或刪除資料。');
-        for (const migration of MIGRATIONS) if (migration.version > version) {
+        for (const migration of MIGRATIONS) if (migration.version > version && migration !== CNY_MIGRATION) {
           applyingNoticeMigration = migration.version >= 3 && migration.version <= 5;
           if (migration.prepare) await migration.prepare(this.db);
           if (migration.sql.trim()) await this.db.exec(migration.sql);
@@ -116,12 +117,16 @@ export class OrderStore {
           await this.db.run('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)', [shopId, '', '', this.now()]);
           await this.db.run('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)', [this.newId(), shopId]);
         }
-        if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
+        if (version >= CNY_MIGRATION.version && options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       }).catch(async (cause: unknown) => {
         if (!applyingNoticeMigration) throw cause;
         const schema = await noticeSchemaDiagnostic(this.db).catch(() => undefined);
         throw noticeFailure(cause instanceof DomainError && cause.code === 'notice_schema' ? 'schema-check' : 'migration', null, cause, schema);
       });
+      if (version < CNY_MIGRATION.version) {
+        await CNY_MIGRATION.prepare(this.db);
+        if (options.activateQuota !== false) await this.atomic(() => monthlyQuota(this.db, this.now()));
+      }
     });
   }
   async listProducts(search = ''): Promise<CatalogProduct[]> {

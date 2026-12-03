@@ -11,7 +11,7 @@ import { emptyPayment, snapshotOf } from '../src/domain/payment.ts';
 import { getMinorUnitDigits } from '../src/domain/staged/currency.ts';
 import { port, DATE } from './helpers/notice-bilingual.mjs';
 
-const codes=['HKD','TWD','JPY','KRW'];
+const codes=['HKD','CNY','TWD','JPY','KRW'];
 const sha256=async s=>createHash('sha256').update(s).digest('hex');
 async function setup(currency='HKD') {
   const db=new DatabaseSync(':memory:'),adapter=port(db),runtime={nonce:randomUUID,nowMs:()=>0,sha256};
@@ -113,7 +113,7 @@ test('[B1B draft] only an empty draft can switch currency, with explicit raw tex
     await assert.rejects(f.store.saveCurrencyDraft(d.requestId,3,{...pending,input:{...pending.input,payment:{...pending.input.payment,confirmationToken:'synthetic'}}}));
   }finally{f.db.close();}
 });
-for(const currency of ['TWD','JPY','KRW']) test(`[B1B/B3 isolation] ${currency} legacy editing rejects, and formal outputs require a payment snapshot`,async()=>{
+for(const currency of ['CNY','TWD','JPY','KRW']) test(`[B1B/B3 isolation] ${currency} legacy editing rejects, and formal outputs require a payment snapshot`,async()=>{
   const f=await setup(currency);try{
     const {id,input}=await create(f,currency),d=await f.store.getCurrencyOrder(id);
     for(const run of [()=>f.store.getHome(),()=>f.store.getOrder(id),()=>f.store.getStoredOrder(id),()=>f.store.getPaymentRequest(id),
@@ -125,17 +125,17 @@ for(const currency of ['TWD','JPY','KRW']) test(`[B1B/B3 isolation] ${currency} 
     if(currency==='JPY'||currency==='KRW') await assert.rejects(f.store.updateCurrencyOrder(id,1,value(currency,{items:[{id:'a',name:'A',price:'100.00',quantity:'1'}]})));
   }finally{f.db.close();}
 });
-test('[B1B payment] incompatible default remains configured but is not applied, and incompatible snapshots cannot be written',async()=>{
+for(const code of ['JPY','CNY']) test(`[B3D payment] ${code} rejects all four Hong Kong payment kinds and accepts a bank snapshot`,async()=>{
   const f=await setup();try{
     await f.store.savePaymentMethod('fps',{...emptyPayment(),fpsValue:'1234567',confirmed:true});
     const method=(await f.store.getPaymentSettings()).methods.find(m=>m.kind==='fps');await f.store.setDefaultPaymentMethod(method.methodId);
-    const shop=await f.store.getShopCurrency();await f.store.saveShopCurrency(shop.shopId,shop.revision,'JPY');
+    const shop=await f.store.getShopCurrency();await f.store.saveShopCurrency(shop.shopId,shop.revision,code);
     const d=await f.store.openCurrencyDraft();assert.equal(d.input.payment,null);assert.equal((await f.store.getPaymentSettings()).defaultMethodId,method.methodId);
-    for(const kind of ['fps','payme','alipayhk','wechat_pay_hk']) await assert.rejects(f.store.createCurrencyOrder(d.requestId,value('JPY',{payment:{...snapshotOf(method),kind}})));
+    for(const kind of ['fps','payme','alipayhk','wechat_pay_hk']) await assert.rejects(f.store.createCurrencyOrder(d.requestId,value(code,{payment:{...snapshotOf(method),kind}})));
     assert.equal((await f.store.getQuota()).used,0);
     await f.store.savePaymentMethod('bank',{...emptyPayment(),bankName:'Synthetic bank',accountName:'Synthetic',accountNumber:'Synthetic',confirmed:true});
     const bank=(await f.store.getPaymentSettings()).methods.find(m=>m.kind==='bank');
-    const id=await f.store.createCurrencyOrder(d.requestId,value('JPY',{payment:snapshotOf(bank)}));assert.equal((await f.store.getCurrencyOrder(id)).payment.version,1);
+    const id=await f.store.createCurrencyOrder(d.requestId,value(code,{payment:snapshotOf(bank)}));assert.equal((await f.store.getCurrencyOrder(id)).payment.version,1);
   }finally{f.db.close();}
 });
 test('[B1B SQL] safe individual amounts cannot overflow a line or aggregate, and non-HKD snapshots reject HK channels',async()=>{

@@ -60,7 +60,7 @@ test('[SQLite] empty initialization installs v12, all constraints, indexes and d
   const f = await fixture();
   try {
     await f.store.initialize();
-    assert.equal(await checkSchema(f.adapter, reference), 13);
+    assert.equal(await checkSchema(f.adapter, reference), 14);
     assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.equal(f.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     const names = schema(f.db).filter(row => row.type === 'trigger').map(row => row.name);
@@ -78,7 +78,7 @@ for (const version of [10, 11]) {
       await f.store.changeStatus(id, 2, 'correct_payment', 'Synthetic correction');
       const before = dataRows(f.db), assetSchema = schema(f.db).filter(row => row.tbl_name === 'payment_assets');
       await f.store.initialize(); await f.store.initialize();
-      assert.equal(await checkSchema(f.adapter, reference), 13);
+      assert.equal(await checkSchema(f.adapter, reference), 14);
       assertLegacyValues(dataRows(f.db), before);
       if (version === 11) assert.deepEqual(schema(f.db).filter(row => row.tbl_name === 'payment_assets'), assetSchema);
       const detail = await f.store.getOrder(id);
@@ -494,7 +494,7 @@ test('[SQLite backup] link orders charge the same Free quota and restoring an ea
 });
 test('[SQLite] unsupported schema is rejected and the previous release has a v11 maximum in its committed source',async()=>{
   const f=await fixture();try{
-    f.db.exec('PRAGMA user_version=14');await assert.rejects(checkSchema(f.adapter,reference),{code:'backup'});
+    f.db.exec('PRAGMA user_version=15');await assert.rejects(checkSchema(f.adapter,reference),{code:'backup'});
     f.db.exec('PRAGMA query_only=OFF');
     await assert.rejects(f.store.initialize(),{code:'version'});
     const released=execFileSync('git',['show','v1.1.0:src/data/migrations.ts'],{encoding:'utf8'});

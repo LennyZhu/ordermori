@@ -35,7 +35,7 @@ for(const code of SUPPORTED_CURRENCIES) {
       const input=envelope(form.currency,'Synthetic '+code,getCurrencyDefinition(code).minorUnitDigits===0?'3000':'128.50');
       const id=await f.store.saveCurrencyProduct(input),actual=await f.store.getCurrencyProduct(id),edit=productCurrencyDraft(settings.currency,actual);
       assert.equal(edit.fixed,true);assert.equal(edit.currency,code);assert.equal(edit.price,input.price);
-      const expected={HKD:'HKD · HK$128.50',TWD:'TWD · NT$128.50',JPY:'JPY · ¥3,000',KRW:'KRW · ₩3,000'};
+      const expected={HKD:'HKD · HK$128.50',CNY:'CNY · CN¥128.50',TWD:'TWD · NT$128.50',JPY:'JPY · ¥3,000',KRW:'KRW · ₩3,000'};
       assert.equal(currencyProductPrice(actual),expected[code]);
       await f.store.saveCurrencyProduct(envelope(code,'Edited '+code,'2500'),{id,revision:actual.revision});
       const updated=await f.store.getCurrencyProduct(id);assert.equal(updated.currency,code);assert.equal(updated.revision,2);assert.equal(updated.name,'Edited '+code);
@@ -65,15 +65,15 @@ for(const code of SUPPORTED_CURRENCIES) {
     try{
       const path=join(dir,'business.sqlite');f=await diskStore(path);await setCurrency(f.store,code);const id=await f.store.saveCurrencyProduct(envelope(code));
       f.db.close();f=await diskStore(path);assert.equal((await f.store.getShopCurrency()).currency,code);assert.equal((await f.store.getCurrencyProduct(id)).currency,code);
-      assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,13);
+      assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,14);
     }finally{f?.db.close();rmSync(dir,{recursive:true,force:true});}
   });
 }
 test('[B2A SQLite] all/currency filter combines with literal name search, ordering and existing HKD picker isolation',async()=>{
   const f=await fixture();try{
     for(const code of SUPPORTED_CURRENCIES){await f.store.saveCurrencyProduct(envelope(code,'Zed candle'));await f.store.saveCurrencyProduct(envelope(code,'Alpha bag'));}
-    assert.equal((await f.store.listCurrencyProducts('all')).length,8);
-    assert.equal((await f.store.listCurrencyProducts('all','CANDLE')).length,4);
+    assert.equal((await f.store.listCurrencyProducts('all')).length,10);
+    assert.equal((await f.store.listCurrencyProducts('all','CANDLE')).length,5);
     for(const code of SUPPORTED_CURRENCIES){const list=await f.store.listCurrencyProducts(code,'candle');assert.equal(list.length,1);assert.equal(list[0].currency,code);}
     assert.deepEqual((await f.store.listCurrencyProducts('JPY')).map(p=>p.name),['Alpha bag','Zed candle']);
     assert.deepEqual(await f.store.listCurrencyProducts('JPY','%'),[]);
@@ -118,7 +118,7 @@ test('[B2A SQLite + legacy star] HKD order snapshot keeps original price when sh
   }finally{f.db.close();}
 });
 test('[B2A SQLite + entry decision] non-HKD default blocks old new-order path before inserting any draft; existing HKD draft/edits continue',async()=>{
-  for(const code of ['TWD','JPY','KRW']) {
+  for(const code of ['CNY','TWD','JPY','KRW']) {
     const f=await fixture();try{
       await setCurrency(f.store,code);const before=rows(f.db);
       let cause;try{await f.store.openDataDraft();}catch(error){cause=error;}
@@ -190,6 +190,7 @@ for(const locale of ['zh-HK','en']) test(`[B2A SSR/native adapters] ${locale} cu
 test('[B2A static wiring] approved shop/catalog paths use the real currency APIs while order picker and editor use the B2B currency APIs',()=>{
   const settings=readFileSync('app/shop/currency.tsx','utf8'),controller=readFileSync('src/ui/shopCurrencySettings.ts','utf8'),products=readFileSync('app/shop/products.tsx','utf8'),editor=readFileSync('src/ui/ProductEditorModal.tsx','utf8'),orderEditor=readFileSync('src/ui/OrderEditor.tsx','utf8');
   assert.match(settings,/ShopCurrencySettingsController/);assert.match(controller,/getShopCurrency\(/);assert.match(controller,/saveShopCurrency\(/);
+  assert.match(products,/e\.rowWrap[^\n]+SUPPORTED_CURRENCIES/);
   assert.match(products,/listCurrencyProducts\(currency,query\)/);assert.match(products,/deleteCurrencyProduct/);assert.match(editor,/getShopCurrency\(/);assert.match(editor,/getCurrencyProduct\(/);assert.match(editor,/saveCurrencyProduct\(/);assert.match(editor,/applyProductCurrency/);
   assert.match(editor,/number-pad/);assert.match(editor,/decimal-pad/);assert.doesNotMatch(editor,/numberOfLines|adjustsFontSizeToFit/);
   assert.match(readFileSync('src/ui/ProductPickerModal.tsx','utf8'),/store.listCurrencyProducts\(currency,query\)/);

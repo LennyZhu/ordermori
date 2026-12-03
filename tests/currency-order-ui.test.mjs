@@ -67,7 +67,7 @@ for(const code of SUPPORTED_CURRENCIES) test(`[B2B-1 SQLite + UI adapters] ${cod
     assert.equal(await store.saveCurrencyDraft(draft.requestId,seq,currencyOrderInput(draftFromEditor(input),code),added.editSeq),true);
     const amounts=evaluateEditor(input,true,code),scale=10**draft.minorUnitDigits;
     assert.deepEqual([amounts.items[0].lineTotal,amounts.subtotal,amounts.discount,amounts.shipping,amounts.total],[200,200,10,20,210].map(a=>a*scale));
-    assert.equal(orderMoney(amounts.total,code),{HKD:'HK$210.00',TWD:'TWD · NT$210.00',JPY:'JPY · ¥210',KRW:'KRW · ₩210'}[code]);
+    assert.equal(orderMoney(amounts.total,code),{HKD:'HK$210.00',CNY:'CNY · CN¥210.00',TWD:'TWD · NT$210.00',JPY:'JPY · ¥210',KRW:'KRW · ₩210'}[code]);
     const review=new PaymentLinkReviewController(store,()=>0);
     await review.prepare({requestId:draft.requestId},input,code);
     assert.equal(review.getSnapshot().details.currency,code);
@@ -210,7 +210,7 @@ test('[B2B-2 SQLite] a mixed-currency home returns all orders in existing order 
     }
     const home=await store.getCurrencyHome();
     assert.deepEqual(home.orders.map(row=>row.currency),[...SUPPORTED_CURRENCIES].reverse());
-    assert.equal(home.unpaid,4);assert.equal(home.createdCount,4);
+    assert.equal(home.unpaid,5);assert.equal(home.createdCount,5);
     assert.deepEqual((await store.getCurrencyHome('Buyer JPY','unpaid')).orders.map(row=>row.currency),['JPY']);
     assert.deepEqual((await store.getCurrencyHome('Buyer JPY','refunded')).orders,[]);
     await assert.rejects(store.getHome(),{code:'currency_unavailable'});
@@ -235,6 +235,7 @@ for(const code of SUPPORTED_CURRENCIES) test(`[B2B/B3 SQLite] ${code} confirmed 
     await store.copyPaymentRequest(id,'message',async text=>{copies.push(text);return true;});
     await store.copyPaymentRequest(id,'link',async text=>{copies.push(text);return true;});
     assert.equal(copies[1],url);assert.ok(copies[0].includes(code));
+    if(code==='CNY') assert.match(copies[0],/應付總額：CNY 210\.00/);
     assert.equal(noticeSourceKey(await store.getPaymentRequest(id)),key);
     assert.deepEqual(await store.getCurrencyOrder(id),before);
   } finally{db.close();}
@@ -282,7 +283,7 @@ for(const locale of ['zh-HK','en']) test(`[B2B-2 review JSX SSR] ${locale} displ
     const details={currency:code,minorUnitDigits:getMinorUnitDigits(code),totalMinor:21000,serviceName:'Synthetic service',accountName:'Synthetic merchant',
       displayHost:'checkout.example.invalid',paymentUrl:url};
     const html=renderToStaticMarkup(React.createElement(reviewModal.exports.PaymentLinkReviewModal,{state:{phase:'review',details},onConfirm:()=>{},onCancel:()=>{}}));
-    assert.ok(html.includes({HKD:'HKD · HK$210.00',TWD:'TWD · NT$210.00',JPY:'JPY · ¥21,000',KRW:'KRW · ₩21,000'}[code]));
+    assert.ok(html.includes({HKD:'HKD · HK$210.00',CNY:'CNY · CN¥210.00',TWD:'TWD · NT$210.00',JPY:'JPY · ¥21,000',KRW:'KRW · ₩21,000'}[code]));
     assert.ok(html.includes('Synthetic service')&&html.includes('Synthetic merchant')&&html.includes('checkout.example.invalid'));
     assert.ok(html.includes(locale==='zh-HK'?'核對付款資料':tr('核對付款資料')));
   }

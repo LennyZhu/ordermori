@@ -43,7 +43,7 @@ async function create(f, code, kind, paymentUrl = raw) {
   return { id, context, write };
 }
 
-for (const [code, digits] of [['TWD', 2], ['JPY', 0], ['KRW', 0]]) {
+for (const [code, digits] of [['CNY', 2], ['TWD', 2], ['JPY', 0], ['KRW', 0]]) {
   test(`[B3A SQLite + domain] ${code} bank and link carry actual amounts and distinct V3 source identities`, async t => {
     const f = await setup(t);
     for (const kind of ['bank', 'payment_link']) {
@@ -80,10 +80,10 @@ test('[B3A SQLite + domain] malformed precision, foreign method, reused consent 
     payment: { snapshot: fps, asset: null, qrState: 'none', status: 'ready' } }));
 });
 
-test('[B3B SQLite + document] all four currencies, methods, templates, languages and branding combinations', async t => {
+test('[B3B SQLite + document] all five currencies, methods, templates, languages and branding combinations', async t => {
   const f = await setup(t);
-  const totals = { HKD: 'HK$ 105.00', TWD: 'NT$105.00', JPY: '¥105', KRW: '₩105' };
-  const unitPrices = { HKD: 'HK$ 50.00', TWD: 'NT$50.00', JPY: '¥50', KRW: '₩50' };
+  const totals = { HKD: 'HK$ 105.00', CNY: 'CN¥105.00', TWD: 'NT$105.00', JPY: '¥105', KRW: '₩105' };
+  const unitPrices = { HKD: 'HK$ 50.00', CNY: 'CN¥50.00', TWD: 'NT$50.00', JPY: '¥50', KRW: '₩50' };
   for (const code of Object.keys(totals)) for (const kind of ['bank', 'payment_link']) {
     const { id } = await create(f, code, kind);
     const stored = await f.store.getNoticeContext(id);
@@ -149,7 +149,7 @@ test('[B3B SQLite] all copy and save actions use a fresh formal gate and preserv
 
 test('[B3B SQLite] amount edits revoke link consent until re-review, and bank cannot copy a link', async t => {
   const f = await setup(t);
-  const { id, write } = await create(f, 'TWD', 'payment_link');
+  const { id, write } = await create(f, 'CNY', 'payment_link');
   const before = await f.store.getPaymentRequest(id);
   const edit = { ...write, input: { ...write.input, discount: '3' } };
   await f.store.updateCurrencyOrder(id, before.orderRevision, edit);
@@ -159,9 +159,9 @@ test('[B3B SQLite] amount edits revoke link consent until re-review, and bank ca
   const { confirmationToken } = await f.store.confirmPaymentLinkReview(review.reviewId);
   await f.store.updateCurrencyOrder(id, order.revision, edit, { paymentLinkConfirmationToken: confirmationToken });
   assert.notEqual(noticeSourceKey(await f.store.getPaymentRequest(id)), noticeSourceKey(before));
-  const bank = await create(f, 'TWD', 'bank');
+  const bank = await create(f, 'CNY', 'bank');
   await assert.rejects(f.store.copyPaymentRequest(bank.id, 'message', async () => true), { code: 'payment_copy' });
-  const pending = await create(f, 'TWD', 'payment_link', '');
+  const pending = await create(f, 'CNY', 'payment_link', '');
   await assert.rejects(f.store.getPaymentRequest(pending.id), { code: 'notice' });
 });
 

@@ -8,6 +8,7 @@ import type { CatalogProduct } from '../domain/catalog.ts';
 export function currencyName(code:CurrencyCode):string {
   switch(code) {
     case 'HKD':return tr('港幣');
+    case 'CNY':return tr('人民幣');
     case 'TWD':return tr('新台幣');
     case 'JPY':return tr('日圓');
     case 'KRW':return tr('韓圜');

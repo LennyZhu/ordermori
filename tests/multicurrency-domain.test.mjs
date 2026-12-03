@@ -33,10 +33,10 @@ const linkInput = (currency = 'HKD') => ({ shopId: 'synthetic-shop', requestId: 
 const method = () => ({ kind: 'payment_link', methodId: 'synthetic-method', shopId: 'synthetic-shop', revision: 1,
   serviceName: 'Synthetic Service 合成', accountName: 'Synthetic Merchant', confirmed: true, confirmedAt: DATE, updatedAt: DATE });
 
-test('[B1A definition] fixed four currencies, HKD default, immutable definitions and precision', () => {
-  assert.deepEqual(SUPPORTED_CURRENCIES, ['HKD', 'TWD', 'JPY', 'KRW']);
+test('[B1A definition] fixed five currencies, HKD default, immutable definitions and precision', () => {
+  assert.deepEqual(SUPPORTED_CURRENCIES, ['HKD', 'CNY', 'TWD', 'JPY', 'KRW']);
   assert.equal(DEFAULT_CURRENCY, 'HKD');
-  for (const [currency, symbol, digits] of [['HKD', 'HK$', 2], ['TWD', 'NT$', 2], ['JPY', '¥', 0], ['KRW', '₩', 0]]) {
+  for (const [currency, symbol, digits] of [['HKD', 'HK$', 2], ['CNY', 'CN¥', 2], ['TWD', 'NT$', 2], ['JPY', '¥', 0], ['KRW', '₩', 0]]) {
     assert.equal(isSupportedCurrency(currency), true);
     assert.deepEqual(getCurrencyDefinition(currency), { code: currency, symbol, minorUnitDigits: digits });
     assert.equal(getMinorUnitDigits(currency), digits);
@@ -47,6 +47,16 @@ test('[B1A definition] fixed four currencies, HKD default, immutable definitions
     }
   }
   assert.throws(() => { SUPPORTED_CURRENCIES.push('USD'); }, TypeError);
+});
+
+test('[B3D money] exact yuan and fen, no CNH alias, rounding or unsafe input', () => {
+  for (const [raw, minor, shown] of [['289.50', 28950, 'CN¥289.50'], ['100', 10000, 'CN¥100.00'], ['0.01', 1, 'CN¥0.01']]) {
+    const amount = parseMoney(raw, 'CNY');
+    assert.equal(amount.minor, minor);
+    assert.equal(formatMoney(amount), shown);
+  }
+  assert.equal(isSupportedCurrency('CNH'), false);
+  for (const raw of ['0.001', '-1', '1e4', '¥100', '90,000', '90071992547409.92']) assert.throws(() => parseMoney(raw, 'CNY'));
 });
 test('[B1A definition] unsupported and inherited names fail every currency entry', () => {
   for (const currency of ['USD', 'hkd', ' HKD', '', '__proto__', 'constructor', null, {}, 2]) {
@@ -99,6 +109,7 @@ for (const currency of SUPPORTED_CURRENCIES) {
   });
   test(`[B1A format] ${currency} deterministic symbol/code, grouping, precision and zero in both locales`, () => {
     const examples = { HKD: ['128.50', 'HK$128.50', 'HK$3,000.00', 'HK$0.00', '90,071,992,547,409.91'],
+      CNY: ['520.25', 'CN¥520.25', 'CN¥3,000.00', 'CN¥0.00', '90,071,992,547,409.91'],
       TWD: ['520.25', 'NT$520.25', 'NT$3,000.00', 'NT$0.00', '90,071,992,547,409.91'],
       JPY: ['3000', '¥3,000', '¥3,000', '¥0', '9,007,199,254,740,991'],
       KRW: ['25000', '₩25,000', '₩3,000', '₩0', '9,007,199,254,740,991'] };
@@ -297,7 +308,7 @@ test('[B1A binding] digest failures/malformed results stay sanitized and match f
 test('[B1A production] original confirmation and snapshot validators still accept only HKD/2', async () => {
   const proof = await buildStagedPaymentLinkConfirmation(linkInput(), sha256);
   assert.equal(await paymentLinkBindingMatches(proof, linkInput(), sha256), true);
-  for (const currency of ['TWD', 'JPY', 'KRW']) {
+  for (const currency of ['CNY', 'TWD', 'JPY', 'KRW']) {
     const input = linkInput(currency), staged = await buildStagedPaymentLinkConfirmation(input, sha256);
     assert.throws(() => paymentLinkBindingSource(input), fails('payment_link_structure'));
     await assert.rejects(buildPaymentLinkConfirmation(input, sha256), fails('payment_link_structure'));
@@ -308,25 +319,25 @@ test('[B1A production] original confirmation and snapshot validators still accep
       totalMinor: input.totalMinor, currency, minorUnitDigits: input.minorUnitDigits }, sha256), fails('payment_link_structure'));
   }
 });
-test('[B1A production] numeric staged orders cannot pass Store writes; v13 currency immutability remains active', async () => {
+test('[B1A production] numeric staged orders cannot pass Store writes; v14 currency immutability remains active', async () => {
   const f = await fixture();
   try {
     const draft = await f.store.openDraft();
-    for (const currency of ['TWD', 'JPY', 'KRW']) {
+    for (const currency of ['CNY', 'TWD', 'JPY', 'KRW']) {
       await assert.rejects(f.store.createOrder(draft.requestId, numericInput(currency)));
       assert.equal(f.db.prepare('SELECT count(*) n FROM orders').get().n, 0);
       assert.equal(f.db.prepare('SELECT count(*) n FROM quota_events').get().n, 0);
       assert.equal(f.db.prepare('SELECT created_count FROM app_state').get().created_count, 0);
     }
     const id = await order(f), before = await f.store.getOrder(id);
-    for (const currency of ['TWD', 'JPY', 'KRW']) {
+    for (const currency of ['CNY', 'TWD', 'JPY', 'KRW']) {
       await assert.rejects(f.store.updateOrder(id, before.order.revision, numericInput(currency)));
       assert.throws(() => f.db.prepare('UPDATE orders SET currency=? WHERE id=?').run(currency, id), /currency is immutable/);
       assert.deepEqual(await f.store.getOrder(id), before);
     }
     assert.deepEqual(f.db.prepare('SELECT DISTINCT currency FROM orders').all().map(row => row.currency), ['HKD']);
-    assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 13);
-    assert.equal(SCHEMA_VERSION, 13); assert.equal(MIGRATIONS.at(-1).version, 13);
+    assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 14);
+    assert.equal(SCHEMA_VERSION, 14); assert.equal(MIGRATIONS.at(-1).version, 14);
     assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { f.db.close(); }
 });
@@ -339,19 +350,19 @@ test('[B1A production boundary] legacy string OrderInput rejects extra non-HKD c
     assert.equal(f.db.prepare('SELECT count(*) n FROM orders').get().n,0);
   } finally { f.db.close(); }
 });
-test('[B3 production] backup business validation rejects unsupported currency and mismatched precision at v13', async () => {
+test('[B3 production] backup business validation rejects unsupported currency and mismatched precision at v14', async () => {
   const f = await fixture();
   try {
     await order(f);
     const data = await readBackupData(f.adapter);
-    assert.equal(validateData(data).schemaVersion, 13);
+    assert.equal(validateData(data).schemaVersion, 14);
     for (const currency of ['USD', 'JPY', 'KRW']) {
       const forged = structuredClone(data); forged.orders[0].currency = currency;
       await assert.rejects(validateDataAsync(forged), { code: 'backup' });
     }
     assert.equal(await checkSchema(f.adapter, async () => {
       const db = new DatabaseSync(':memory:'); return { db: port(db), close: async () => db.close() };
-    }), 13);
+    }), 14);
   } finally { f.db.close(); }
 });
 test('[B1A production] permanent financial lock, full refund and notice source survive staged calculations', async () => {

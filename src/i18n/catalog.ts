@@ -24,6 +24,7 @@ export const catalog = [
   {"id": "emptyCurrencyCatalog", "zh": "尚未建立 %{v0} 常用商品", "en": "No %{v0} products saved yet"},
   {id:'b2aCurrencyLoading',zh:'正在讀取預設貨幣…',en:'Loading default currency…'},
   {"id": "b2aCurrency0", "zh": "港幣", "en": "Hong Kong dollar"},
+  {"id": "cnyCurrencyName", "zh": "人民幣", "en": "Chinese Yuan"},
   {"id": "b2aCurrency1", "zh": "新台幣", "en": "New Taiwan dollar"},
   {"id": "b2aCurrency2", "zh": "日圓", "en": "Japanese yen"},
   {"id": "b2aCurrency3", "zh": "韓圜", "en": "South Korean won"},
