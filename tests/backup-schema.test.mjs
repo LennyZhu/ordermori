@@ -192,7 +192,7 @@ test('v10 live and inspection-copy paths preserve every row and converge with th
     assert.throws(() => f.db.prepare('UPDATE order_payment_snapshots SET payload=payload WHERE order_id=?').run(sources[0].id), /snapshot is locked/);
     assert.throws(() => f.db.prepare('DELETE FROM order_payment_snapshots WHERE order_id=?').run(sources[0].id), /snapshot is locked/);
     assert.throws(() => f.db.prepare('UPDATE payment_assets SET sha256=sha256').run(), /metadata is immutable/);
-    assert.deepEqual(metadata(f.db).filter(row => row.type === 'trigger' && !row.name.startsWith('payment_link_default_') && !row.name.startsWith('item_sum_safe_') && !row.name.startsWith('payment_currency_') && row.name!=='order_currency_immutable'), priorSchema.filter(row => row.type === 'trigger'));
+    assert.deepEqual(metadata(f.db).filter(row => row.type === 'trigger' && !row.name.startsWith('payment_link_default_') && !row.name.startsWith('item_sum_safe_') && !row.name.startsWith('payment_currency_') && !row.name.startsWith('financial_evidence_') && !['order_currency_immutable','order_financial_identity_insert'].includes(row.name)), priorSchema.filter(row => row.type === 'trigger'));
     assert.throws(() => f.db.prepare('UPDATE shop_payment_defaults SET method_id=?').run('absent'), /FOREIGN KEY/);
   } finally {
     copy?.close();

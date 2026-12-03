@@ -65,7 +65,7 @@ for(const code of SUPPORTED_CURRENCIES) {
     try{
       const path=join(dir,'business.sqlite');f=await diskStore(path);await setCurrency(f.store,code);const id=await f.store.saveCurrencyProduct(envelope(code));
       f.db.close();f=await diskStore(path);assert.equal((await f.store.getShopCurrency()).currency,code);assert.equal((await f.store.getCurrencyProduct(id)).currency,code);
-      assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,14);
+      assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,15);
     }finally{f?.db.close();rmSync(dir,{recursive:true,force:true});}
   });
 }

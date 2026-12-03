@@ -54,7 +54,7 @@ function png() {
   return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
 }
 async function setup({ pro = false, payee = 'Synthetic Payee', url = raw, service = 'Synthetic checkout', confirmed = true } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'ordermori-a3b-')), f = await fixture(13, false, join(dir, 'live.sqlite'));
+  const dir = mkdtempSync(join(tmpdir(), 'ordermori-a3b-')), f = await fixture(undefined, false, join(dir, 'live.sqlite'));
   f.clock = 0; f.digestHook = null; f.rightsRevision = 0; f.pro = pro;
   f.runtime = { nonce: randomUUID, nowMs: () => f.clock, sha256: async text => { await f.digestHook?.(text); return hash(text); } };
   f.rights = { current: () => ({ revision: f.rightsRevision, transactionId: f.pro ? 'synthetic' : null, unlimited: f.pro }),
@@ -381,7 +381,7 @@ test('[real ZIP + SQLite + PNG bytes] V2 confirmation and current/historical not
     const path = join(f.dir, 'snapshot.sqlite'); f.db.prepare('VACUUM INTO ?').run(path);
     const data = await readBackupData(f.adapter, sha), summary = await validateDataAsync(data, sha);
     const files = new Map([['data.sqlite', readFileSync(path)], [`media/${old.file.relativePath}`, old.bytes], [`media/${current.file.relativePath}`, current.bytes]]);
-    const manifest = { format: 'OrderMori', version: 1, schemaVersion: 12, createdAt: DATE, summary, files: [...files].map(([path, bytes]) => ({ path, size: bytes.length, sha256: hash(bytes) })) };
+    const manifest = { format: 'OrderMori', version: 1, schemaVersion: summary.schemaVersion, createdAt: DATE, summary, files: [...files].map(([path, bytes]) => ({ path, size: bytes.length, sha256: hash(bytes) })) };
     files.set('manifest.json', Buffer.from(JSON.stringify(manifest))); const chunks = [];
     await writeArchive([...files].map(([path, bytes]) => ({ path, source: source(bytes) })), { write: async bytes => { chunks.push(Buffer.from(bytes)); } });
     const zip = Buffer.concat(chunks), entries = await inspectArchive(source(zip)), unpacked = new Map();
@@ -390,7 +390,7 @@ test('[real ZIP + SQLite + PNG bytes] V2 confirmation and current/historical not
     for (const file of parsed.files) assert.equal(hash(unpacked.get(file.path)), file.sha256);
     const importedPath = join(f.dir, 'imported.sqlite'); writeFileSync(importedPath, unpacked.get('data.sqlite'));
     const db = new DatabaseSync(importedPath); let imported;
-    try { assert.equal(await checkSchema(port(db), reference), 13); await migrateInspected(port(db)); imported = await readBackupData(port(db), sha); verifySummary(parsed, await validateDataAsync(imported, sha)); }
+    try { assert.equal(await checkSchema(port(db), reference), summary.schemaVersion); await migrateInspected(port(db)); imported = await readBackupData(port(db), sha); verifySummary(parsed, await validateDataAsync(imported, sha)); }
     finally { db.close(); }
     const media = path => unpacked.get(`media/${path}`);
     await verifyBackupMedia(mediaReferences(imported), { size: async path => media(path)?.length ?? null, hash: async path => hash(media(path)), header: async path => new Uint8Array(media(path).subarray(0, 32)), dimensions: async path => readNoticePngHeader(media(path)) });

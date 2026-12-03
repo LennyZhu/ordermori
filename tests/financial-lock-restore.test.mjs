@@ -1,0 +1,503 @@
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { deflateSync } from 'node:zlib';
+import test from 'node:test';
+import { unzipSync } from 'fflate';
+import { checkSchema, readBackupData, validateDataAsync } from '../src/backup/data.ts';
+import { writeArchive } from '../src/backup/archive.ts';
+import { OrderStore } from '../src/data/store.ts';
+import { blankInput, toInput } from '../src/domain/model.ts';
+import { currencyOrderInput, currencyOrderToInput } from '../src/domain/currencyOrder.ts';
+import { emptyPayment, snapshotOf } from '../src/domain/payment.ts';
+import { paymentLinkSnapshotOfMethod } from '../src/domain/paymentLink.ts';
+import { noticeSourceKey } from '../src/domain/notice.ts';
+import { pngCrc } from '../src/domain/noticePixels.ts';
+import { nativeBackupNode } from './helpers/backup-native-node.mjs';
+import { DATE, fixture, order, port } from './helpers/notice-bilingual.mjs';
+
+const hash = value => createHash('sha256').update(value).digest('hex');
+const sha256 = async value => hash(value);
+const newStore = adapter => new OrderStore(adapter, randomUUID, () => DATE, async () => 'available',
+  undefined, { nonce: randomUUID, nowMs: () => 0, sha256 });
+const reference = async () => { const db = new DatabaseSync(':memory:'); return { db: port(db), close: async () => db.close() }; };
+const rawUrl = 'https://checkout.example.invalid/pay?order=11&sig=a%2BB#test-token';
+const read = app => readBackupData(app.adapter, sha256);
+const bytes = data => ({ size: data.length, read: async (start, size) => data.subarray(start, start + size) });
+const rejected = { code: 'backup_financial_conflict' };
+
+async function setup(t, version) {
+  const dir = mkdtempSync(join(tmpdir(), 'ordermori-lock-restore-'));
+  const path = join(dir, 'live.sqlite');
+  const app = { ...await fixture(version, false, path), dir, path };
+  app.store = newStore(app.adapter);
+  const native = nativeBackupNode(app);
+  mkdirSync(native.work, { recursive: true });
+  t.after(() => { app.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  return {
+    app, native,
+    async save() {
+      const before = new Set(readdirSync(native.work));
+      await native.backup.createBackup(app.store);
+      const folder = join(native.work, readdirSync(native.work).find(name => !before.has(name)));
+      return join(folder, readdirSync(folder).find(name => name.endsWith('.ordermori.zip')));
+    },
+    async preview(path) { native.choose(path); return native.backup.chooseBackup(); },
+    async restore(path) { await native.backup.restoreBackup(app.store, await this.preview(path)); },
+    async restart() {
+      app.db.close();
+      app.db = new DatabaseSync(path);
+      app.adapter = port(app.db);
+      app.store = newStore(app.adapter);
+      await app.store.initialize();
+    },
+  };
+}
+
+async function makeZip(dir, database, summary, media = []) {
+  const files = [['data.sqlite', readFileSync(database)], ...media];
+  const manifest = { format: 'OrderMori', version: 1, createdAt: DATE, schemaVersion: summary.schemaVersion, summary,
+    files: files.map(([path, payload]) => ({ path, size: payload.length, sha256: hash(payload) })) };
+  const chunks = [];
+  await writeArchive([['manifest.json', Buffer.from(JSON.stringify(manifest))], ...files]
+    .map(([path, payload]) => ({ path, source: bytes(payload) })), { write: async chunk => { chunks.push(Buffer.from(chunk)); } });
+  const path = join(dir, randomUUID() + '.ordermori.zip');
+  writeFileSync(path, Buffer.concat(chunks));
+  return path;
+}
+
+function pngChunk(type, payload) {
+  const result = Buffer.alloc(payload.length + 12);
+  result.writeUInt32BE(payload.length); result.write(type, 4); payload.copy(result, 8);
+  result.writeUInt32BE((pngCrc(result.subarray(4, -4)) ^ 0xffffffff) >>> 0, result.length - 4);
+  return result;
+}
+const png = Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),
+  pngChunk('IHDR', Buffer.from([0,0,4,56,0,0,0,16,8,6,0,0,0])),
+  pngChunk('IDAT', deflateSync(Buffer.alloc((1080 * 4 + 1) * 16))), pngChunk('IEND', Buffer.alloc(0))]);
+
+async function savePng(f, orderId) {
+  const doc = await f.app.store.getPaymentRequest(orderId), key = noticeSourceKey(doc);
+  const id = randomUUID(), relativePath = `payment-notices/${id}.png`;
+  const row = { id, orderId, shopId: doc.shopId, orderRevision: doc.orderRevision,
+    preferencesRevision: doc.preferencesRevision, template: doc.template, locale: doc.locale, relativePath,
+    width: 1080, height: 16, bytes: png.length, sha256: hash(png), dataHash: hash(key), createdAt: DATE };
+  const path = join(f.native.business, relativePath);
+  mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, png);
+  await f.app.store.recordNoticeFile(row, key);
+  return { row, path };
+}
+
+async function currencyOrder(f, currency, link = false) {
+  const store = f.app.store, settings = await store.getShopCurrency();
+  if (settings.currency !== currency) await store.saveShopCurrency(settings.shopId, settings.revision, currency);
+  let payment;
+  if (link) {
+    const method = await store.savePaymentLinkMethod({ serviceName: 'Synthetic checkout', accountName: 'Synthetic payee', confirmed: true }, null);
+    payment = { ...paymentLinkSnapshotOfMethod(method), paymentUrl: rawUrl };
+  } else {
+    await store.savePaymentMethod('bank', { ...emptyPayment(), bankName: 'Synthetic bank', accountName: 'Test', accountNumber: '123', confirmed: true });
+    payment = snapshotOf((await store.getPaymentSettings()).methods.find(method => method.kind === 'bank'));
+  }
+  const draft = await store.openCurrencyDraft();
+  const value = currencyOrderInput({ ...blankInput('item'), buyer: 'Synthetic buyer',
+    items: [{ id: 'item', name: 'Synthetic item', quantity: '2', price: '12' }], payment }, currency);
+  if (!link) return store.createCurrencyOrder(draft.requestId, value);
+  const review = await store.prepareCurrencyPaymentLinkReview({ requestId: draft.requestId }, value);
+  const { confirmationToken } = await store.confirmPaymentLinkReview(review.reviewId);
+  return store.createCurrencyOrder(draft.requestId, value, { paymentLinkConfirmationToken: confirmationToken });
+}
+
+test('[B4-R1 production restore] a valid pre-payment ZIP cannot remove the same order’s lock', async t => {
+  const f = await setup(t);
+  const id = await order(f.app), earlier = await f.save();
+  await f.app.store.changeStatus(id, 1, 'mark_paid', '');
+  const before = await readBackupData(f.app.adapter);
+  await assert.rejects(f.restore(earlier), { code: 'backup_financial_conflict' });
+  assert.deepEqual(await readBackupData(f.app.adapter), before);
+  await assert.rejects(f.app.store.getPaymentRequest(id));
+  await assert.rejects(f.app.store.updateOrder(id, 2, {}), { code: 'locked' });
+});
+
+test('[B4-R1 production restore] two omission restores with restarts retain the earlier payment evidence', async t => {
+  const f = await setup(t);
+  const empty = await f.save();
+  await f.app.store.saveShop('Another synthetic version', '');
+  const secondEmpty = await f.save();
+  const id = await order(f.app), earlier = await f.save();
+  await f.app.store.changeStatus(id, 1, 'mark_paid', '');
+  for (const archive of [empty, secondEmpty]) {
+    await f.restore(archive);
+    await f.restart();
+    assert.equal((await f.app.store.getCurrencyHome()).orders.length, 0);
+  }
+  const before = await readBackupData(f.app.adapter);
+  await assert.rejects(f.restore(earlier), { code: 'backup_financial_conflict' });
+  assert.deepEqual(await readBackupData(f.app.adapter), before);
+});
+
+test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v15 tombstone ZIP', async t => {
+  const f = await setup(t), fresh = await setup(t);
+  const omitted = await f.save();
+  const id = await order(f.app), older = await f.save();
+  await f.app.store.changeStatus(id, 1, 'mark_paid', '');
+  await f.restore(omitted);
+  await f.restart();
+  const tombstoneZip = await f.save();
+  const manifest = JSON.parse(Buffer.from(unzipSync(readFileSync(tombstoneZip))['manifest.json']).toString());
+  assert.equal(manifest.version, 1);
+  assert.equal(manifest.schemaVersion, 15);
+  await fresh.restore(tombstoneZip);
+  await fresh.restart();
+  assert.equal((await read(fresh.app)).orders.length, 0);
+  assert.deepEqual((await read(fresh.app)).financial_locks, (await read(f.app)).financial_locks);
+  assert.deepEqual((await read(fresh.app)).financial_lock_events, (await read(f.app)).financial_lock_events);
+  await assert.rejects(fresh.restore(older), rejected);
+});
+
+test('[B4-R1 production restore] compatible correction, repayment and refund extend the exact observed prefix', async t => {
+  const source = await setup(t), target = await setup(t);
+  const id = await order(source.app);
+  const initial = await source.app.store.getOrder(id);
+  await source.app.store.changeStatus(id, 1, 'mark_paid', '');
+  const paidZip = await source.save();
+  await source.app.store.changeStatus(id, 2, 'correct_payment', 'Synthetic correction');
+  const correctedZip = await source.save();
+  await source.app.store.changeStatus(id, 3, 'mark_paid', '');
+  const repaidZip = await source.save();
+  await source.app.store.changeStatus(id, 4, 'refund', 'Synthetic refund');
+  const refundedZip = await source.save();
+
+  await target.restore(paidZip);
+  await target.restart();
+  await target.restore(correctedZip);
+  await target.restart();
+  const corrected = await target.app.store.getOrder(id);
+  assert.equal(corrected.order.payment_status, 'unpaid');
+  assert.equal(corrected.financialState, 'locked');
+  assert.equal(corrected.order.financial_locked_at, DATE);
+  assert.equal((await target.app.store.getPaymentRequest(id)).totalCents, initial.order.total_cents);
+  await assert.rejects(target.app.store.updateOrder(id, 3, { ...toInput(initial), discount: '1' }), { code: 'locked' });
+  await assert.rejects(target.restore(paidZip), rejected);
+  await target.restore(refundedZip);
+  await target.restart();
+  const after = await read(target.app);
+  assert.equal(after.orders[0].refunded_amount_cents, initial.order.total_cents);
+  assert.deepEqual(after.financial_lock_events.map(event => event.to_value), ['paid', 'unpaid', 'paid', 'refunded']);
+  await assert.rejects(target.restore(repaidZip), rejected);
+  assert.deepEqual(await read(target.app), after);
+});
+
+test('[B4-R1 production restore] two distinct order identities can both have the same display number', async t => {
+  const a = await setup(t), b = await setup(t);
+  const aId = await order(a.app), bId = await order(b.app);
+  const aOrder = await a.app.store.getOrder(aId), bOrder = await b.app.store.getOrder(bId);
+  assert.equal(aOrder.order.order_number, bOrder.order.order_number);
+  assert.notEqual(aOrder.order.creation_request_id, bOrder.order.creation_request_id);
+  await a.app.store.changeStatus(aId, 1, 'mark_paid', '');
+  await b.app.store.changeStatus(bId, 1, 'mark_paid', '');
+  await a.restore(await b.save());
+  await a.restart();
+  const data = await read(a.app);
+  assert.deepEqual(data.orders.map(order => order.id), [bId]);
+  assert.deepEqual(new Set(data.financial_locks.map(lock => lock.order_id)), new Set([aId, bId]));
+});
+
+for (const [currency, digits] of [['HKD',2], ['CNY',2], ['TWD',2], ['JPY',0], ['KRW',0]]) {
+  test(`[B4-R1 production restore] ${currency} preserves original minor units and bank payment snapshot`, async t => {
+    const f = await setup(t);
+    const id = await currencyOrder(f, currency), old = await f.save();
+    const initial = await f.app.store.getCurrencyOrder(id);
+    await f.app.store.changeCurrencyOrderStatus(id, 1, 'mark_paid', '');
+    const before = await read(f.app);
+    await assert.rejects(f.restore(old), rejected);
+    const after = await read(f.app);
+    assert.deepEqual(after, before);
+    assert.equal(after.orders[0].currency, currency);
+    assert.equal(after.orders[0].minor_unit_digits, digits);
+    assert.equal(after.orders[0].total_cents, 24 * 10 ** digits);
+    assert.equal(after.order_payment_snapshots[0].kind, 'bank');
+    await assert.rejects(f.app.store.updateCurrencyOrder(id, 2, currencyOrderInput(currencyOrderToInput(initial), currency)), { code: 'locked' });
+  });
+}
+
+test('[B4-R1 production restore] V2 link and historical PNG stay intact; notice, copy and handoff cannot bypass protection', async t => {
+  const f = await setup(t);
+  const id = await currencyOrder(f, 'HKD', true);
+  const { row, path } = await savePng(f, id), earlier = await f.save();
+  const initial = await f.app.store.getCurrencyOrder(id);
+  await f.app.store.changeCurrencyOrderStatus(id, 1, 'mark_paid', '');
+  const before = await read(f.app);
+  await assert.rejects(f.restore(earlier), error => error.code === rejected.code && !error.message.includes(rawUrl));
+  assert.deepEqual(await read(f.app), before);
+  assert.deepEqual(readFileSync(path), png);
+  assert.equal((await f.app.store.listNoticeFiles(id))[0].dataHash, row.dataHash);
+  assert.equal(JSON.parse(before.order_payment_snapshots[0].payload).paymentUrl, rawUrl);
+  assert.doesNotMatch(JSON.stringify([before.financial_locks, before.financial_lock_events]), /test-token|Synthetic buyer|Synthetic payee/);
+  await assert.rejects(f.app.store.getPaymentRequest(id));
+  const unexpected = () => assert.fail('No official output should reach the output adapter');
+  for (const kind of ['message', 'link']) await assert.rejects(f.app.store.copyPaymentRequest(id, kind, unexpected));
+  await assert.rejects(f.app.store.handoffNoticeFile(row, unexpected));
+  const input = currencyOrderToInput(initial);
+  await assert.rejects(f.app.store.updateCurrencyOrder(id, 2, currencyOrderInput({ ...input, discount: '1' }, 'HKD')), { code: 'locked' });
+  await f.app.store.changeCurrencyOrderStatus(id, 2, 'correct_payment', 'Synthetic correction');
+  let copied;
+  await f.app.store.copyPaymentRequest(id, 'link', async value => { copied = value; return true; });
+  assert.equal(copied, rawUrl);
+  assert.equal((await f.app.store.getPaymentRequest(id)).totalCents, initial.order.total_cents);
+});
+
+for (const version of [10, 11, 12, 13, 14]) {
+  test(`[B4-R1 production restore] legal v${version} ZIP migrates factual paid history and never-paid rows to v15`, async t => {
+    const legacy = await setup(t, version), target = await setup(t);
+    const id = await order(legacy.app), plain = await order(legacy.app);
+    await legacy.app.store.changeStatus(id, 1, 'mark_paid', '');
+    const snapshot = join(legacy.app.dir, 'archive.sqlite');
+    legacy.app.db.prepare('VACUUM INTO ?').run(snapshot);
+    const summary = { ...await validateDataAsync(await read(legacy.app), sha256), schemaVersion: version };
+    const archive = await makeZip(legacy.app.dir, snapshot, summary);
+    await target.restore(archive);
+    await target.restart();
+    const after = await read(target.app);
+    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 15);
+    assert.deepEqual(after.financial_locks.map(lock => lock.order_id), [id]);
+    assert.equal((await target.app.store.getOrder(plain)).financialState, 'never_paid');
+    assert.deepEqual(after.financial_lock_events.map(event => event.to_value), ['paid']);
+    assert.deepEqual(after.order_payment_snapshots, (await read(legacy.app)).order_payment_snapshots);
+  });
+}
+
+for (const version of [10, 11]) {
+  test(`[B4-R1 legacy lock gap] real v${version} ZIP missing a lock rejects before replacement with rows, media and root intact`, async t => {
+    const legacy = await setup(t, version), target = await setup(t);
+    const id = await order(legacy.app), targetId = await order(target.app);
+    const archivedPng = await savePng(legacy, id), existingPng = await savePng(target, targetId);
+    await target.app.store.changeStatus(targetId, 1, 'mark_paid', '');
+    const summary = { ...await validateDataAsync(await read(legacy.app), sha256), schemaVersion: version };
+    const insert = legacy.app.db.prepare("INSERT INTO status_history VALUES(?,?,?,'payment',?,?,?,?)");
+    for (const [from, to] of [['unpaid', 'paid'], ['paid', 'unpaid']]) {
+      insert.run(randomUUID(), id, archivedPng.row.shopId, from, to, 'Synthetic legacy evidence', DATE);
+    }
+    assert.deepEqual({ ...legacy.app.db.prepare('SELECT financial_locked_at,payment_status FROM orders').get() },
+      { financial_locked_at: null, payment_status: 'unpaid' });
+    assert.equal(await checkSchema(legacy.app.adapter, reference), version);
+    await legacy.app.adapter.exec('PRAGMA query_only=OFF');
+    const database = join(legacy.app.dir, 'missing.sqlite');
+    legacy.app.db.prepare('VACUUM INTO ?').run(database);
+    const archive = await makeZip(legacy.app.dir, database, summary, [[`media/${archivedPng.row.relativePath}`, png]]);
+    const before = await read(target.app);
+    await assert.rejects(target.restore(archive), { code: 'backup', message: /付款紀錄與永久財務鎖不一致/ });
+    assert.deepEqual(await read(target.app), before);
+    assert.deepEqual(readFileSync(existingPng.path), png);
+  });
+}
+
+test('[B4-R1 SQLite] v14 backfills corrected and refunded orders with all five currencies without rewriting history', async t => {
+  const f = await setup(t, 14);
+  for (const currency of ['HKD', 'CNY', 'TWD', 'JPY', 'KRW']) {
+    const id = await currencyOrder(f, currency);
+    await f.app.store.changeCurrencyOrderStatus(id, 1, 'mark_paid', 'Synthetic payment');
+    await f.app.store.changeCurrencyOrderStatus(id, 2, 'correct_payment', 'Synthetic correction');
+    if (currency === 'JPY' || currency === 'KRW') {
+      await f.app.store.changeCurrencyOrderStatus(id, 3, 'mark_paid', 'Synthetic repayment');
+      await f.app.store.changeCurrencyOrderStatus(id, 4, 'refund', 'Synthetic refund');
+    }
+  }
+  const before = await read(f.app);
+  await f.app.store.initialize({ activateQuota: false });
+  const { financial_locks: locks, financial_lock_events: events, ...business } = await read(f.app);
+  assert.deepEqual(business, before);
+  assert.equal(locks.length, 5);
+  assert.equal(events.length, 14);
+  assert.equal(await checkSchema(f.app.adapter, reference), 15);
+});
+
+for (const point of ['backfill', 'version']) {
+  test(`[B4-R1 SQLite] failure after v15 ${point} rolls back evidence, schema and version`, async t => {
+    const f = await setup(t, 14);
+    const id = await order(f.app); await f.app.store.changeStatus(id, 1, 'mark_paid', '');
+    const before = await read(f.app);
+    const schema = () => f.app.db.prepare('SELECT * FROM sqlite_master ORDER BY name').all();
+    const previousSchema = schema();
+    let injected = false;
+    const attempted = { ...f.app.adapter,
+      async run(sql, params) {
+        const result = await f.app.adapter.run(sql, params);
+        if (point === 'backfill' && sql.includes('INSERT INTO financial_lock_events')) { injected = true; throw Error('Synthetic backfill failure'); }
+        return result;
+      },
+      async exec(sql) {
+        await f.app.adapter.exec(sql);
+        if (point === 'version' && sql === 'PRAGMA user_version=15') { injected = true; throw Error('Synthetic version failure'); }
+      },
+    };
+    await assert.rejects(newStore(attempted).initialize(), /Synthetic/);
+    assert.equal(injected, true);
+    assert.equal(f.app.db.prepare('PRAGMA user_version').get().user_version, 14);
+    assert.deepEqual(schema(), previousSchema);
+    assert.deepEqual(await read(f.app), before);
+    await f.app.store.initialize();
+    assert.equal((await read(f.app)).financial_lock_events.length, 1);
+  });
+}
+
+test('[B4-R1 SQLite] evidence write failure rolls back each financial Store transition and permits retry', async t => {
+  const f = await setup(t);
+  const id = await order(f.app);
+  const failing = newStore({ ...f.app.adapter, async run(sql, params) {
+    const result = await f.app.adapter.run(sql, params);
+    if (sql.includes('INSERT INTO financial_lock_events')) throw Error('Synthetic evidence write failure');
+    return result;
+  } });
+  const actions = ['mark_paid', 'correct_payment', 'mark_paid', 'refund'];
+  for (const [index, action] of actions.entries()) {
+    const before = await read(f.app);
+    await assert.rejects(failing.changeStatus(id, index + 1, action, 'Synthetic transition'), /Synthetic evidence write/);
+    assert.deepEqual(await read(f.app), before);
+    await f.app.store.changeStatus(id, index + 1, action, 'Synthetic transition');
+  }
+  assert.deepEqual((await read(f.app)).financial_lock_events.map(event => event.to_value), ['paid', 'unpaid', 'paid', 'refunded']);
+});
+
+test('[B4-R1 SQLite] financial evidence outlives the business row and cannot be cleared by update, delete or replace', async t => {
+  const f = await setup(t);
+  const id = await order(f.app); await f.app.store.changeStatus(id, 1, 'mark_paid', '');
+  const db = f.app.db, before = await read(f.app);
+  assert.throws(() => db.exec('DELETE FROM financial_locks'), /financial evidence is permanent/);
+  assert.throws(() => db.exec('UPDATE financial_lock_events SET recorded_at=recorded_at'), /financial evidence is permanent/);
+  assert.throws(() => db.exec('INSERT OR REPLACE INTO financial_locks SELECT * FROM financial_locks'), /financial evidence already exists/);
+  // No production order-delete API exists. Exercise independence using a
+  // synthetic SQLite business-row removal with deferred referential checks.
+  db.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON; DELETE FROM orders; DELETE FROM order_items; DELETE FROM order_payment_snapshots; DELETE FROM status_history; DELETE FROM creation_ledger; COMMIT;');
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  await f.restart();
+  assert.equal(f.app.db.prepare('SELECT count(*) AS n FROM orders').get().n, 0);
+  assert.deepEqual(f.app.db.prepare('SELECT * FROM financial_locks').all(), before.financial_locks);
+  assert.deepEqual(f.app.db.prepare('SELECT * FROM financial_lock_events').all(), before.financial_lock_events);
+});
+
+test('[B4-R1 production restore] preview then queued payment cannot race restore into rewinding the lock', async t => {
+  const f = await setup(t);
+  const id = await order(f.app), old = await f.save(), preview = await f.preview(old);
+  const started = f.app.store.changeStatus(id, 1, 'mark_paid', '');
+  const restore = f.native.backup.restoreBackup(f.app.store, preview);
+  await assert.rejects(f.app.store.changeStatus(id, 2, 'refund', 'Synthetic refund'), { code: 'maintenance' });
+  await started;
+  await assert.rejects(restore, rejected);
+  assert.equal((await f.app.store.getOrder(id)).financialState, 'locked');
+  assert.equal((await read(f.app)).financial_lock_events.length, 1);
+});
+
+function editWithTrustedSchema(db, triggers, edit) {
+  const guards = triggers.map(name => db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?").get(name).sql);
+  for (const name of triggers) db.exec(`DROP TRIGGER ${name}`);
+  edit(db);
+  for (const sql of guards) db.exec(sql);
+}
+
+test('[B4-R1 production restore] self-consistent v14 archives with altered money, currency, bank snapshot or payment event conflict', async t => {
+  const source = await setup(t, 14), target = await setup(t);
+  const id = await order(source.app);
+  await source.app.store.changeStatus(id, 1, 'mark_paid', 'Synthetic payment');
+  const summary = { ...await validateDataAsync(await read(source.app), sha256), schemaVersion: 14 };
+  const original = join(source.app.dir, 'original.sqlite');
+  source.app.db.prepare('VACUUM INTO ?').run(original);
+  await target.restore(await makeZip(source.app.dir, original, summary));
+  await target.restart();
+  const before = await read(target.app);
+  const changes = [
+    ['amount', ['locked_order_snapshot'], "UPDATE orders SET discount_cents=100,total_cents=total_cents-100,revision=900,updated_at='2027-01-01T00:00:00Z'"],
+    ['currency', ['order_currency_immutable'], "UPDATE orders SET currency='TWD'"],
+    ['snapshot', ['locked_payment_update'], "UPDATE order_payment_snapshots SET payload=json_set(payload,'$.accountNumber','OTHER TEST')"],
+    ['history', [], "UPDATE status_history SET reason='Different synthetic reason' WHERE axis='payment'"],
+  ];
+  for (const [name, guards, sql] of changes) {
+    const path = join(source.app.dir, name + '.sqlite');
+    writeFileSync(path, readFileSync(original));
+    const edited = new DatabaseSync(path);
+    try { editWithTrustedSchema(edited, guards, db => db.exec(sql)); } finally { edited.close(); }
+    const file = await makeZip(source.app.dir, path, summary);
+    const preview = await target.preview(file); // Internally valid after staging migration.
+    await assert.rejects(target.native.backup.restoreBackup(target.app.store, preview), rejected, name);
+    assert.deepEqual(await read(target.app), before, name);
+  }
+});
+
+test('[B4-R1 production restore] v15 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
+  const f = await setup(t), target = await setup(t);
+  const id = await order(f.app);
+  await f.app.store.changeStatus(id, 1, 'mark_paid', '');
+  const before = await read(target.app);
+  const summary = await validateDataAsync(await read(f.app), sha256);
+  const path = join(f.app.dir, 'tampered.sqlite');
+  f.app.db.prepare('VACUUM INTO ?').run(path);
+  const db = new DatabaseSync(path);
+  try {
+    editWithTrustedSchema(db, ['financial_evidence_lock_update'], db => db.exec(
+      "UPDATE financial_locks SET snapshot_hash='0000000000000000000000000000000000000000000000000000000000000000'"));
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { db.close(); }
+  await assert.rejects(target.restore(await makeZip(f.app.dir, path, summary)), { code: 'backup', message: /永久財務證據無效/ });
+  assert.deepEqual(await read(target.app), before);
+});
+
+test('[B4-R1 production restore] staging, media, root-row and pre-commit failures keep paid rows, evidence, PNG and quota', async t => {
+  const target = await setup(t), oldRoot = await setup(t), incoming = await setup(t);
+  const kept = await order(oldRoot.app), next = await order(incoming.app);
+  const retained = await savePng(oldRoot, kept), added = await savePng(incoming, next);
+  await oldRoot.app.store.changeStatus(kept, 1, 'mark_paid', 'Synthetic payment');
+  await incoming.app.store.changeStatus(next, 1, 'mark_paid', 'Synthetic payment');
+  const candidate = await incoming.save();
+  await target.restore(await oldRoot.save());
+  await target.restart();
+  const before = await read(target.app), generation = before.backup_state[0].media_generation;
+  const rootPath = join(target.native.documents, 'ordermori', 'restored');
+  assert.notEqual(generation, '');
+  const image = join(rootPath, generation, retained.row.relativePath);
+  const preview = await target.preview(candidate);
+  const restore = () => target.native.backup.restoreBackup(target.app.store, preview);
+  const unchanged = async () => {
+    assert.deepEqual(await read(target.app), before);
+    assert.deepEqual(readFileSync(image), png);
+    assert.equal((await target.app.store.getOrder(kept)).financialState, 'locked');
+  };
+  for (const fault of ['migration', 'restore media write']) {
+    target.native.failAt(fault);
+    await assert.rejects(restore(), { code: 'backup' });
+    await unchanged();
+    target.native.failAt(undefined);
+  }
+  for (const point of ['root', 'commit']) {
+    const adapter = target.app.adapter;
+    let injected = false;
+    target.app.store = newStore({ ...adapter,
+      async run(sql, params) {
+        const result = await adapter.run(sql, params);
+        if (point === 'root' && sql.startsWith('INSERT INTO backup_state')) { injected = true; throw Error('Synthetic root write failure'); }
+        return result;
+      },
+      async exec(sql) {
+        if (point === 'commit' && sql === 'COMMIT') {
+          assert.equal((await adapter.all('SELECT * FROM financial_locks')).length, 2);
+          injected = true; throw Error('Synthetic pre-commit failure');
+        }
+        return adapter.exec(sql);
+      },
+    });
+    await assert.rejects(restore(), { code: 'backup' });
+    assert.equal(injected, true);
+    await unchanged();
+    await target.restart();
+    await unchanged();
+  }
+  await restore();
+  await target.restart();
+  const after = await read(target.app);
+  assert.equal(after.financial_locks.length, 2);
+  assert.deepEqual(readFileSync(join(rootPath, after.backup_state[0].media_generation, added.row.relativePath)), png);
+});

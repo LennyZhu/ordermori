@@ -69,7 +69,7 @@ export function nativeBackupNode(fixture) {
     } },
     './native': {
       databasePort(database) {
-        const adapter = port(database.raw), exec = adapter.exec;
+        const adapter = { ...port(database.raw), sha256 }, exec = adapter.exec;
         adapter.exec = async sql => {
           if (fault === 'migration' && database.path.endsWith('validate.sqlite') && sql.startsWith('PRAGMA query_only=OFF')) throw Error('Synthetic migration I/O failure');
           return exec(sql);
@@ -83,7 +83,10 @@ export function nativeBackupNode(fixture) {
         destination.raw = new DatabaseSync(destination.path);
       },
     },
-    './mediaRoot': { businessMediaRoot: () => business },
+    './mediaRoot': { businessMediaRoot: () => {
+      const { media_generation: generation } = fixture.db.prepare('SELECT media_generation FROM backup_state WHERE id=1').get();
+      return generation ? new Directory(documents, 'ordermori', 'restored', generation) : business;
+    } },
     './paymentLinkCrypto': { paymentLinkRuntime: { sha256 } },
     '../i18n/index': require('../../src/i18n/index.ts'),
   };

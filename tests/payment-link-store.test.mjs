@@ -60,7 +60,7 @@ test('[SQLite] empty initialization installs v12, all constraints, indexes and d
   const f = await fixture();
   try {
     await f.store.initialize();
-    assert.equal(await checkSchema(f.adapter, reference), 14);
+    assert.equal(await checkSchema(f.adapter, reference), 15);
     assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.equal(f.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     const names = schema(f.db).filter(row => row.type === 'trigger').map(row => row.name);
@@ -78,7 +78,7 @@ for (const version of [10, 11]) {
       await f.store.changeStatus(id, 2, 'correct_payment', 'Synthetic correction');
       const before = dataRows(f.db), assetSchema = schema(f.db).filter(row => row.tbl_name === 'payment_assets');
       await f.store.initialize(); await f.store.initialize();
-      assert.equal(await checkSchema(f.adapter, reference), 14);
+      assert.equal(await checkSchema(f.adapter, reference), 15);
       assertLegacyValues(dataRows(f.db), before);
       if (version === 11) assert.deepEqual(schema(f.db).filter(row => row.tbl_name === 'payment_assets'), assetSchema);
       const detail = await f.store.getOrder(id);
@@ -402,13 +402,13 @@ async function inspectZip(bytes, folder, digest=sha256) {
   }finally{db.close();}
 }
 for(const version of [10,11,12]){
-  test(`[ZIP] actual v${version} archive validates, upgrades and atomically restores to v12`,async()=>{
-    const f=await fixture(version,true),target=await fixture(13,true);try{
+  test(`[ZIP] actual v${version} archive validates, upgrades and atomically restores to v15`,async()=>{
+    const f=await fixture(version,true),target=await fixture(15,true);try{
       const saved=version===12?await create(f):{id:await legacyOrder(f)};
       if(version===12){const draft=await f.store.openDataDraft(),method=await f.store.getPaymentLinkMethod();await f.store.savePaymentLinkDraft(draft.requestId,1,{...input(),payment:linkDraftSelection(method,'https://')});}
       const bytes=await pack(f),data=await inspectZip(bytes,target.dir);
       await target.store.maintenance(db=>replaceData(db,data,randomUUID(),randomUUID(),DATE,undefined,sha256));
-      assert.equal(target.db.prepare('PRAGMA user_version').get().user_version,13);
+      assert.equal(target.db.prepare('PRAGMA user_version').get().user_version,15);
       assert.deepEqual(target.db.prepare('SELECT payload FROM order_payment_snapshots WHERE order_id=?').get(saved.id),f.db.prepare('SELECT payload FROM order_payment_snapshots WHERE order_id=?').get(saved.id));
       if(version===12){assert.equal((await target.store.getStoredOrder(saved.id)).payment.paymentUrl,url);assert.equal((await target.store.openDataDraft()).input.payment.paymentUrl,'https://');}
     }finally{f.close();target.close();}
@@ -494,7 +494,7 @@ test('[SQLite backup] link orders charge the same Free quota and restoring an ea
 });
 test('[SQLite] unsupported schema is rejected and the previous release has a v11 maximum in its committed source',async()=>{
   const f=await fixture();try{
-    f.db.exec('PRAGMA user_version=15');await assert.rejects(checkSchema(f.adapter,reference),{code:'backup'});
+    f.db.exec('PRAGMA user_version=16');await assert.rejects(checkSchema(f.adapter,reference),{code:'backup'});
     f.db.exec('PRAGMA query_only=OFF');
     await assert.rejects(f.store.initialize(),{code:'version'});
     const released=execFileSync('git',['show','v1.1.0:src/data/migrations.ts'],{encoding:'utf8'});

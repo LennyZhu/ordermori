@@ -11,6 +11,7 @@ import type { DatabasePort } from './store';
 
 export function databasePort(database: SQLiteDatabase): DatabasePort {
   return {
+    sha256: paymentLinkRuntime.sha256,
     exec: (sql) => database.execAsync(sql),
     run: (sql, params = []) => database.runAsync(sql, params),
     first: <T>(sql: string, params: (string | number | null)[] = []) => database.getFirstAsync<T>(sql, params),

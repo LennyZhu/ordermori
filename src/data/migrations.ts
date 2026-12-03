@@ -10,10 +10,11 @@ import { BACKUP_MIGRATION } from './backupMigration.ts';
 import { PAYMENT_MIGRATION } from './paymentMigration.ts';
 import { NOTICE_MIGRATION } from './noticeMigration.ts';
 import { NOTICE_COMPATIBILITY_MIGRATION, NOTICE_SCHEMA_REPAIR_MIGRATION } from './noticeCompatibility.ts';
-import type { SchemaPort } from './noticeCompatibility.ts';
+import { FINANCIAL_LOCK_MIGRATION } from './financialLockMigration.ts';
+import type { DatabasePort } from './store.ts';
 
-export const SCHEMA_VERSION = CNY_MIGRATION.version;
-interface Migration { version: number; sql: string; prepare?: (db: SchemaPort) => Promise<void> }
+export const SCHEMA_VERSION = FINANCIAL_LOCK_MIGRATION.version;
+interface Migration { version: number; sql: string; prepare?: (db: DatabasePort) => Promise<void> }
 export const MIGRATIONS: Migration[] = [{ version: 1, sql: `
 CREATE TABLE shops (
  id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
@@ -98,4 +99,4 @@ CREATE TRIGGER locked_items_update BEFORE UPDATE ON order_items
 CREATE TRIGGER locked_items_delete BEFORE DELETE ON order_items
  WHEN EXISTS(SELECT 1 FROM orders WHERE id=OLD.order_id AND (financial_locked_at IS NOT NULL OR order_status='cancelled' OR payment_status='refunded'))
  BEGIN SELECT RAISE(ABORT,'items are locked'); END;
-` }, PAYMENT_MIGRATION, NOTICE_MIGRATION, NOTICE_COMPATIBILITY_MIGRATION, NOTICE_SCHEMA_REPAIR_MIGRATION, BACKUP_MIGRATION, CATALOG_MIGRATION, NOTICE_LOCALE_MIGRATION, QUOTA_MIGRATION, PRO_NOTICE_MIGRATION, PAYMENT_KINDS_MIGRATION, PAYMENT_LINK_MIGRATION, CURRENCY_MIGRATION, CNY_MIGRATION];
+` }, PAYMENT_MIGRATION, NOTICE_MIGRATION, NOTICE_COMPATIBILITY_MIGRATION, NOTICE_SCHEMA_REPAIR_MIGRATION, BACKUP_MIGRATION, CATALOG_MIGRATION, NOTICE_LOCALE_MIGRATION, QUOTA_MIGRATION, PRO_NOTICE_MIGRATION, PAYMENT_KINDS_MIGRATION, PAYMENT_LINK_MIGRATION, CURRENCY_MIGRATION, CNY_MIGRATION, FINANCIAL_LOCK_MIGRATION];

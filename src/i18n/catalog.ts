@@ -3641,6 +3641,36 @@ export const catalog = [
   "en": "The catalog is replaced too; old backups without products restore an empty catalog. Known monthly creation records and the latest recorded month are retained. Restoring does not grant new allowance or Pro. Usage may not survive uninstalling or fully erasing the device."
 },
 {
+  "id": "backup_financial_rules",
+  "zh": "本機會保留已知的付款及退款證據。若備份的訂單紀錄與這些證據衝突，整份備份將無法還原。",
+  "en": "This device retains known payment and refund evidence. If the backup’s order records conflict with this evidence, the entire restore is blocked."
+},
+{
+  "id": "backup_financial_conflict",
+  "zh": "此備份與裝置上已記錄的訂單付款或退款資料存在衝突。為保障交易紀錄，未有還原任何資料。請選擇較新的完整備份。",
+  "en": "This backup conflicts with payment or refund records already recorded on this device. To protect your transaction history, no data has been restored. Please select a more recent complete backup."
+},
+{
+  "id": "backup_financial_invalid",
+  "zh": "備份的永久財務證據無效，未還原。",
+  "en": "The backup contains invalid permanent payment evidence. No data has been restored."
+},
+{
+  "id": "backup_financial_incomplete",
+  "zh": "備份的永久財務證據不完整。",
+  "en": "The backup’s permanent payment evidence is incomplete."
+},
+{
+  "id": "backup_financial_schema_mismatch",
+  "zh": "備份的永久財務證據與本機資料庫版本不符。",
+  "en": "The backup’s permanent payment evidence is incompatible with this device’s database."
+},
+{
+  "id": "backup_financial_async",
+  "zh": "永久財務證據必須完成非同步一致性檢查。",
+  "en": "Permanent payment evidence requires an asynchronous consistency check."
+},
+{
   "id": "p4c_summary_period",
   "zh": "已記錄額度月份",
   "en": "Recorded allowance month"

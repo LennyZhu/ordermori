@@ -70,6 +70,7 @@ export default function BackupScreen() {
       <Text style={e.caption}>{tr`在系統面板選擇「儲存到檔案」，可選 Files、iCloud Drive 或你提供的其他位置。關閉／取消面板不代表已儲存。`}</Text></View>}
     {selected && <View style={{gap:12}}><View style={e.divider}/><SectionHeading title={tr("還原前確認")}/><Summary preview={selected}/>
       <Text style={e.body}>{tr`還原將取代此裝置現有的店舖及訂單資料。`}</Text>
+      <Text style={e.caption}>{tr`本機會保留已知的付款及退款證據。若備份的訂單紀錄與這些證據衝突，整份備份將無法還原。`}</Text>
       <Text style={e.caption}>{tr`常用商品庫會一併取代；舊備份沒有商品時還原為空庫。保留各月已知建立記錄及最高月份，不因還原重發額度。備份不授予 Pro；卸載或完全抹除後無法保證保留用量。`}</Text>
       <ActionButton title={tr("檢查並確認還原")} danger secondary disabled={!!busy} onPress={restore}/>
       <ActionButton title={tr("取消還原")} secondary disabled={!!busy} onPress={() => { void releaseBackup(selectedRef.current).catch(() => undefined); selectedRef.current=null; setSelected(null); setMessage('已取消還原，現有資料未變更。'); }}/></View>}

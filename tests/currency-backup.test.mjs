@@ -45,10 +45,10 @@ function committedExports(sha, file, resolveModule) {
 const reference=async()=>{const db=new DatabaseSync(':memory:');return {db:port(db),close:async()=>db.close()};};
 const source=bytes=>({size:bytes.length,read:async(o,n)=>new Uint8Array(bytes.subarray(o,o+n))});
 const rows=db=>Object.fromEntries(TABLES.map(t=>[t,db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
-async function setup(currency='HKD', version=14) {
+async function setup(currency='HKD', version=15) {
   const dir=mkdtempSync(join(tmpdir(),'ordermori-b1b-')),path=join(dir,'live.sqlite');
-  const db=version===13?(await fixture(13,false,path)).db:new DatabaseSync(path),adapter=port(db);
-  const store=new OrderStore(adapter,randomUUID,()=>DATE,undefined,undefined,{nonce:randomUUID,nowMs:()=>0,sha256});if(version!==13) await store.initialize();
+  const db=version<15?(await fixture(version,false,path)).db:new DatabaseSync(path),adapter=port(db);
+  const store=new OrderStore(adapter,randomUUID,()=>DATE,undefined,undefined,{nonce:randomUUID,nowMs:()=>0,sha256});if(version===15) await store.initialize();
   const shop=await store.getShopCurrency();await store.saveShopCurrency(shop.shopId,shop.revision,currency);
   return {dir,db,adapter,store,close(){db.close();rmSync(dir,{recursive:true,force:true});}};
 }
@@ -62,7 +62,7 @@ async function seed(f,currency) {
   await f.store.saveCurrencyProduct({version:1,currency,minorUnitDigits:getMinorUnitDigits(currency),name:'Synthetic product',price:'100'});
   return id;
 }
-async function pack(f,version=14,extraFiles=[]) {
+async function pack(f,version=15,extraFiles=[]) {
   const snapshot=join(f.dir,randomUUID()+'.sqlite');f.db.prepare('VACUUM INTO ?').run(snapshot);
   const data=await readBackupData(f.adapter,sha256),summary=await validateDataAsync(data,sha256);
   const files=[['data.sqlite',readFileSync(snapshot)],...extraFiles];
@@ -121,7 +121,7 @@ async function record(f, orderId) {
   return { file, bytes, sourceKey, version: d.version };
 }
 
-for(const version of [13,14]) test(`[B3D real mixed SQLite + ZIP + PNG] v${version} archive preserves V1/V2/V3 including superseded history`, async () => {
+for(const version of [13,14,15]) test(`[B3D real mixed SQLite + ZIP + PNG] v${version} archive preserves V1/V2/V3 including superseded history`, async () => {
   const f = await setup('HKD',version), target = await setup();
   try {
     await f.store.saveShop('Synthetic archive shop', '');
@@ -199,7 +199,7 @@ test('[B3C real ZIP] source version, source SHA, currency and PNG SHA tampering 
         change === 'source hash' ? 'a'.repeat(64) : hash(JSON.stringify(edited)),
         change === 'asset hash' ? 'b'.repeat(64) : hash(patched), patched.length);
       f.db.exec(trigger);
-      const archive = await pack(f, 14, [['media/' + file.relativePath, patched]]);
+      const archive = await pack(f, 15, [['media/' + file.relativePath, patched]]);
       await assert.rejects(inspect(archive, target.dir), { code: 'backup' });
       assert.deepEqual(rows(target.db), unchanged);
     }
@@ -272,7 +272,7 @@ test('[B3C production JS with Expo mocks] native PNG save, actual ZIP build/choo
     } finally { reopened.close(); }
   } finally { f.close(); target.close(); }
 });
-for(const currency of ['HKD','CNY','TWD','JPY','KRW']) test(`[B3 real ZIP] ${currency} v14 archive and production replacement preserve monetary rows, raw URL and draft text`,async()=>{
+for(const currency of ['HKD','CNY','TWD','JPY','KRW']) test(`[B3 real ZIP] ${currency} v15 archive and production replacement preserve monetary rows, raw URL and draft text`,async()=>{
   const f=await setup(currency),target=await setup();try{
     await seed(f,currency);const before=await readBackupData(f.adapter,sha256),bytes=await pack(f),data=await inspect(bytes,target.dir);
     assert.deepEqual(data,before);await replaceData(target.adapter,data,randomUUID(),randomUUID(),DATE,undefined,sha256);
@@ -281,14 +281,14 @@ for(const currency of ['HKD','CNY','TWD','JPY','KRW']) test(`[B3 real ZIP] ${cur
     assert.equal(after.orders[0].currency,currency);assert.equal(JSON.parse(after.drafts[0].payload).input.payment.paymentUrl,'https://');
   }finally{f.close();target.close();}
 });
-for(const version of [10,11,12]) test(`[B1B real old ZIP] v${version} -> v14 preserves original values and V1 payment snapshot bytes`,async()=>{
+for(const version of [10,11,12]) test(`[B1B real old ZIP] v${version} -> v15 preserves original values and V1 payment snapshot bytes`,async()=>{
   const dir=mkdtempSync(join(tmpdir(),'ordermori-b1b-old-')),f=await fixture(version,false,join(dir,'live.sqlite')),target=await setup();
   try {
     f.dir=dir;await order(f);const before=rows(f.db),bytes=await pack(f,version),data=await inspect(bytes,target.dir);
     for(const table of TABLES) assertLegacyValues(data[table],before[table]);
     await replaceData(target.adapter,data,randomUUID(),randomUUID(),DATE,undefined,sha256);
     assert.deepEqual(rows(target.db).order_payment_snapshots,before.order_payment_snapshots);
-    assert.equal(target.db.prepare('PRAGMA user_version').get().user_version,14);
+    assert.equal(target.db.prepare('PRAGMA user_version').get().user_version,15);
   }finally{f.db.close();rmSync(dir,{recursive:true,force:true});target.close();}
 });
 for(const defect of ['precision','bindingCurrency','bindingAmount','productCurrency','unsafe','financial']) test(`[B1B real ZIP rejection] ${defect} passes ZIP hashes but cannot change target data/root`,async()=>{
@@ -309,7 +309,7 @@ for(const defect of ['precision','bindingCurrency','bindingAmount','productCurre
     if(defect==='financial') f.db.prepare("INSERT INTO status_history VALUES(?,?,?,'payment','unpaid','paid','Synthetic',?)").run(randomUUID(),f.db.prepare('SELECT id FROM orders').get().id,f.db.prepare('SELECT id FROM shops').get().id,DATE);
     f.db.exec('PRAGMA ignore_check_constraints=OFF');
     // Build a malicious but correctly hashed archive without trusting its data.
-    const snapshot=join(f.dir,'malicious.sqlite');f.db.prepare('VACUUM INTO ?').run(snapshot);const b=readFileSync(snapshot),manifest={format:'OrderMori',version:1,createdAt:DATE,schemaVersion:14,summary:{orders:1,items:1,media:0,createdCount:1,profileId:'synthetic',schemaVersion:14},files:[{path:'data.sqlite',size:b.length,sha256:hash(b)}]};
+    const snapshot=join(f.dir,'malicious.sqlite');f.db.prepare('VACUUM INTO ?').run(snapshot);const b=readFileSync(snapshot),manifest={format:'OrderMori',version:1,createdAt:DATE,schemaVersion:15,summary:{orders:1,items:1,media:0,createdCount:1,profileId:'synthetic',schemaVersion:15},files:[{path:'data.sqlite',size:b.length,sha256:hash(b)}]};
     const chunks=[];await writeArchive([['manifest.json',Buffer.from(JSON.stringify(manifest))],['data.sqlite',b]].map(([path,bytes])=>({path,source:source(bytes)})),{write:async b=>chunks.push(Buffer.from(b))});
     await assert.rejects(inspect(Buffer.concat(chunks),target.dir));assert.deepEqual(rows(target.db),before);
   }finally{f.close();target.close();}
@@ -321,7 +321,7 @@ test('[B1B restore] failure after replacement rows restores target schema, busin
     assert.deepEqual(rows(target.db),before);assert.deepEqual(target.db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all(),schema);
   }finally{f.close();target.close();}
 });
-for (const [version, sha] of [[13, '697631697011d763a7ccdb084f3e68ea8cab2bdc'], [14, B3_SHA]]) {
+for (const [version, sha] of [[13, '697631697011d763a7ccdb084f3e68ea8cab2bdc'], [14, B3_SHA], [15, '508a016519da3b78585fdc1ed887da7b9f7c477e']]) {
   test(`[B3D historical source, host SQLite] committed v${version-1} backup checker rejects actual v${version}`,async()=>{
   const exported=committedExports(sha, 'src/backup/data.ts', name=>{
     if(name.endsWith('/archive.ts'))return archive;

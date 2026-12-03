@@ -17,7 +17,7 @@ import { blankInput, editable, financialProtectionMessage, toInput } from '../sr
 import { emptyPayment } from '../src/domain/payment.ts';
 import { buildNotice, noticeSourceKey, noticeStateReason } from '../src/domain/notice.ts';
 import { SCHEMA_VERSION } from '../src/data/migrations.ts';
-import { checkSchema, createSchema, migrateInspected, readBackupData, replaceData, mediaReferences, validateData, TABLES } from '../src/backup/data.ts';
+import { checkSchema, createSchema, migrateInspected, readBackupData, replaceData, mediaReferences, validateData, validateDataAsync, TABLES } from '../src/backup/data.ts';
 import { copyEntry, inspectArchive, LIMITS, writeArchive } from '../src/backup/archive.ts';
 import { parseManifest, verifySummary } from '../src/backup/manifest.ts';
 import { fixture as schemaFixture, order as historicalOrder } from './helpers/notice-bilingual.mjs';
@@ -69,7 +69,7 @@ test('complete archive round-trip uses real WAL backup, all business rows, immut
     const order=(await f.adapter.all('SELECT id FROM orders LIMIT 1'))[0];await f.store.changeStatus(order.id,1,'mark_paid','合成付款');await f.store.changeStatus(order.id,2,'fulfill','合成履約');
     const before=await readBackupData(f.adapter),snapshotPath=join(f.dir,'snapshot.sqlite');snapshot(f,snapshotPath);
     const copy=new DatabaseSync(snapshotPath);await checkSchema(port(copy),reference);const data=await readBackupData(port(copy));copy.close();
-    assert.deepEqual(data,before);const refs=mediaReferences(data),summary=validateData(data);
+    assert.deepEqual(data,before);const refs=mediaReferences(data),summary=await validateDataAsync(data);
     const files=[['data.sqlite',readFileSync(snapshotPath)],...refs.map(r=>[`media/${r.path}`,f.media[r.path]])];
     const manifest={format:'OrderMori',version:1,createdAt:now,schemaVersion:SCHEMA_VERSION,summary,files:files.map(([path,b])=>({path,size:b.length,sha256:hash(b)}))};
     const bytes=await archive([['manifest.json',Buffer.from(JSON.stringify(manifest))],...files]);
@@ -225,7 +225,7 @@ for (const version of [10, 11]) {
         assert.equal(await checkSchema(adapter, reference), version);
         await migrateInspected(adapter);
         const trusted = await readBackupData(adapter);
-        verifySummary(parsed, validateData(trusted));
+        verifySummary(parsed, await validateDataAsync(trusted));
         assertLegacyValues(trusted.orders, valid.orders);
         const generation = randomUUID();
         const targetData = await readBackupData(target.adapter);

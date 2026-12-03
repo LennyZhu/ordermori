@@ -5,6 +5,8 @@ import { moneyFromMinor } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
 import { CNY_MIGRATION } from './cnyMigration.ts';
+import { FINANCIAL_LOCK_MIGRATION } from './financialLockMigration.ts';
+import { recordFinancialEvidence } from './financialLockLedger.ts';
 import { normalizeProduct, normalizeCurrencyProduct, appendCurrencyCatalogProduct } from '../domain/catalog.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
 import { DomainError, blankInput, countChars, editable, evaluate, financialProtectionMessage, financialState, transition } from '../domain/model.ts';
@@ -30,6 +32,7 @@ import type { DataDraft, LinkCommitOptions, LinkDraftInput, LinkReviewTarget, Or
 
 type Binding = string | number | null;
 export interface DatabasePort {
+  sha256?: PaymentLinkRuntime['sha256'];
   exec(sql: string): Promise<void>;
   run(sql: string, params?: Binding[]): Promise<{ changes: number }>;
   first<T>(sql: string, params?: Binding[]): Promise<T | null>;
@@ -105,7 +108,7 @@ export class OrderStore {
         // finish a migration between our version check and migration loop.
         version = (await this.db.first<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
         if (version > SCHEMA_VERSION) throw new DomainError('version', '此資料由較新版本建立，請更新 App；不會重建或刪除資料。');
-        for (const migration of MIGRATIONS) if (migration.version > version && migration !== CNY_MIGRATION) {
+        for (const migration of MIGRATIONS) if (migration.version > version && migration.version < CNY_MIGRATION.version) {
           applyingNoticeMigration = migration.version >= 3 && migration.version <= 5;
           if (migration.prepare) await migration.prepare(this.db);
           if (migration.sql.trim()) await this.db.exec(migration.sql);
@@ -117,16 +120,20 @@ export class OrderStore {
           await this.db.run('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)', [shopId, '', '', this.now()]);
           await this.db.run('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)', [this.newId(), shopId]);
         }
-        if (version >= CNY_MIGRATION.version && options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       }).catch(async (cause: unknown) => {
         if (!applyingNoticeMigration) throw cause;
         const schema = await noticeSchemaDiagnostic(this.db).catch(() => undefined);
         throw noticeFailure(cause instanceof DomainError && cause.code === 'notice_schema' ? 'schema-check' : 'migration', null, cause, schema);
       });
-      if (version < CNY_MIGRATION.version) {
-        await CNY_MIGRATION.prepare(this.db);
-        if (options.activateQuota !== false) await this.atomic(() => monthlyQuota(this.db, this.now()));
-      }
+      if (version < CNY_MIGRATION.version) await CNY_MIGRATION.prepare(this.db);
+      await this.atomic(async () => {
+        const activeVersion = (await this.db.first<{ user_version: number }>('PRAGMA user_version'))!.user_version;
+        if (activeVersion === CNY_MIGRATION.version) {
+          await FINANCIAL_LOCK_MIGRATION.prepare(this.db);
+          await this.db.exec(`PRAGMA user_version=${FINANCIAL_LOCK_MIGRATION.version}`);
+        }
+        if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
+      });
     });
   }
   async listProducts(search = ''): Promise<CatalogProduct[]> {
@@ -964,6 +971,10 @@ export class OrderStore {
           [n.order_status, n.payment_status, n.fulfillment_status, n.financial_locked_at, n.paid_at, n.refunded_at, n.refunded_amount_cents, n.fulfilled_at, n.cancelled_at, n.updated_at, n.revision, id]);
         await this.db.run('INSERT INTO status_history(id,order_id,shop_id,axis,from_value,to_value,reason,recorded_at) VALUES(?,?,?,?,?,?,?,?)',
           [this.newId(), id, order.shop_id, event.axis, event.from, event.to, reason.trim(), n.updated_at]);
+        if (event.axis === 'payment') {
+          const version = (await this.db.first<{ user_version: number }>('PRAGMA user_version'))!.user_version;
+          if (version >= FINANCIAL_LOCK_MIGRATION.version) await recordFinancialEvidence(this.db, { ...n });
+        }
       });
       this.emit();
     });

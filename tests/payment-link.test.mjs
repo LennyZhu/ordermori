@@ -226,7 +226,7 @@ test('legacy UI APIs remain isolated and historical v11 SQLite rejects the new t
     db.exec('PRAGMA foreign_keys=ON');
     db.prepare('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)').run('synthetic-shop', 'Synthetic', '', date);
     db.prepare('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)').run('synthetic-profile','synthetic-shop');
-    assert.equal(SCHEMA_VERSION, 14); assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11);
+    assert.equal(SCHEMA_VERSION, 15); assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11);
     const draft = await store.openDraft(), input = { ...blankInput('item'), buyer: 'Synthetic Buyer', items: [{ id: 'item', name: 'Synthetic Product', price: '12', quantity: '1' }] };
     await assert.rejects(store.inspectPayment(snapshot()), { code: 'payment' });
     await assert.rejects(store.savePaymentMethod('payment_link', emptyPayment()), { code: 'payment' });

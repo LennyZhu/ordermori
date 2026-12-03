@@ -19,11 +19,14 @@ import { unavailablePaymentLinkRuntime } from '../data/paymentLinkData.ts';
 import type { NoticeV3ReceiptRef } from '../domain/noticeV3Receipt.ts';
 import { NOTICE_TEMPLATES } from '../domain/notice.ts';
 import type { NoticeTemplate } from '../domain/notice.ts';
+import { FINANCIAL_LOCK_MIGRATION } from '../data/financialLockMigration.ts';
+import { appendFinancialLedger, FINANCIAL_LEDGER_TABLES, financialConflict, mergeFinancialLedger, validateFinancialLedger, webFinancialDigest } from '../data/financialLockLedger.ts';
+import type { FinancialLedger } from '../data/financialLockLedger.ts';
 
 export const TABLES = ['shops', 'app_state', 'orders', 'order_items', 'drafts', 'status_history', 'creation_ledger', 'payment_assets', 'payment_methods', 'shop_payment_defaults', 'order_payment_snapshots', 'notice_preferences', 'notice_files', 'backup_state', 'restore_receipts', 'catalog_products', 'quota_state', 'quota_events'] as const;
 export type Table = typeof TABLES[number];
 export type Row = Record<string, string | number | null>;
-export type BackupData = Record<Table, Row[]>;
+export type BackupData = Record<Table, Row[]> & Partial<FinancialLedger>;
 export interface MediaRef { path: string; size: number; sha256: string; width: number; height: number; noticeV3?: NoticeV3ReceiptRef }
 export interface BackupSummary { orders: number; items: number; media: number; createdCount: number; profileId: string; schemaVersion: number; products?: number; quotaPeriod?: string | null; quotaUsed?: number }
 export interface SchemaObject { type: string; name: string; tbl_name: string; sql: string }
@@ -118,32 +121,47 @@ function validateFinancialLocks(orders: Row[], history: Row[]) {
   }
 }
 
+const hasFinancialLedger = (data: BackupData): data is BackupData & FinancialLedger =>
+  Array.isArray(data.financial_locks) && Array.isArray(data.financial_lock_events);
+const financialDigest = (db: Pick<DatabasePort, 'sha256'>, sha256: PaymentLinkSha256) =>
+  db.sha256 ?? (sha256 === unavailablePaymentLinkRuntime.sha256 ? webFinancialDigest : sha256);
+
 export async function readBackupData(db: DatabasePort, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256): Promise<BackupData> {
   const integrity = await db.all<Record<string, string>>('PRAGMA integrity_check');
   if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok' || (await db.all('PRAGMA foreign_key_check')).length) failBackup('備份 SQLite 完整性或關聯校驗失敗。');
   const data = {} as BackupData; let rows = 0;
-  for (const table of TABLES) {
+  const version = (await db.first<{ user_version: number }>('PRAGMA user_version'))!.user_version;
+  const tables = version >= FINANCIAL_LOCK_MIGRATION.version ? [...TABLES, ...FINANCIAL_LEDGER_TABLES] : TABLES;
+  for (const table of tables) {
     const count = await db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table}`);
     rows += count!.n; if (rows > LIMITS.rows) failBackup('備份記錄超出目前可安全還原的上限。');
     // Preserve event insertion order when restoring, even if the clock moved backwards.
-    data[table] = await db.all<Row>(`SELECT * FROM ${table}${table === 'status_history' ? ' ORDER BY rowid' : ''}`);
+    const order = table === 'status_history' ? ' ORDER BY rowid' :
+      table === 'financial_locks' ? ' ORDER BY request_id' :
+        table === 'financial_lock_events' ? ' ORDER BY request_id,position' : '';
+    data[table] = await db.all<Row>(`SELECT * FROM ${table}${order}`);
     for (const row of data[table]) for (const value of Object.values(row)) {
       if (typeof value === 'number' && !Number.isSafeInteger(value)) failBackup('備份含非安全整數。');
       if (typeof value === 'string' && value.length > 500000) failBackup('備份文字資料過大。');
     }
   }
-  await validateDataAsync(data, sha256); return data;
+  await validateDataAsync(data, sha256, financialDigest(db, sha256)); return data;
 }
 export function validateData(data: BackupData): BackupSummary {
   // Legacy synchronous API fails closed for v12 link data. All production
   // archive/restore paths await validateDataAsync instead.
   if (hasPaymentLinks(data)) failBackup('付款連結備份必須完成非同步一致性檢查。');
-  return validateStructure(data);
+  const summary = validateStructure(data);
+  if (data.financial_locks?.length || data.financial_lock_events?.length) failBackup('永久財務證據必須完成非同步一致性檢查。');
+  return summary;
 }
-export async function validateDataAsync(data: BackupData, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256): Promise<BackupSummary> {
+export async function validateDataAsync(data: BackupData, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256,
+  ledgerDigest = financialDigest({}, sha256)): Promise<BackupSummary> {
   try {
     const summary = validateStructure(data);
     await validateBackupPaymentLinks(data, sha256);
+    if (hasFinancialLedger(data)) await validateFinancialLedger(data, ledgerDigest);
+    else if (data.financial_locks !== undefined || data.financial_lock_events !== undefined) failBackup('備份的永久財務證據不完整。');
     return summary;
   } catch (error) {
     if (error instanceof DomainError && !['currency_data','currency_unavailable'].includes(error.code)) throw error;
@@ -273,19 +291,31 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
   if (!/^[a-f0-9-]{36}$/.test(generation)) failBackup('還原暫存目錄無效。');
   // Capture the candidate before awaiting crypto; caller mutation cannot change
   // an already-checked import between validation and replacement.
-  imported = Object.fromEntries(TABLES.map(table => [table, imported[table].map(row => ({ ...row }))])) as BackupData;
-  await validateDataAsync(imported, sha256);
+  const tables = [...TABLES, ...FINANCIAL_LEDGER_TABLES];
+  imported = Object.fromEntries(tables.filter(table => imported[table] !== undefined)
+    .map(table => [table, imported[table]!.map(row => ({ ...row }))])) as BackupData;
+  const ledgerDigest = financialDigest(db, sha256);
+  await validateDataAsync(imported, sha256, ledgerDigest);
   await db.exec('BEGIN IMMEDIATE');
   try {
     const current = await readBackupData(db, sha256), local = current.app_state[0], incoming = imported.app_state[0];
+    if (hasFinancialLedger(current) !== hasFinancialLedger(imported)) failBackup('備份的永久財務證據與本機資料庫版本不符。');
+    let append: FinancialLedger | undefined;
+    if (hasFinancialLedger(current) && hasFinancialLedger(imported)) {
+      const { merged, append: additions } = mergeFinancialLedger(current, imported);
+      // Omitted orders keep their evidence. An order still present must match
+      // the whole retained chain, even when its archive predates v15.
+      await validateFinancialLedger({ ...imported, ...merged }, ledgerDigest, financialConflict);
+      append = additions;
+    }
     const count = Math.max(Number(local.created_count), Number(incoming.created_count));
     const seq = Math.max(Number(local.order_number_seq), Number(incoming.order_number_seq));
     const receipt: Row = { id, source_profile_id: incoming.profile_id, local_count: local.created_count, backup_count: incoming.created_count, retained_count: count, number_seq: seq, restored_at: now };
-    const merged = new Map([...imported.restore_receipts, ...current.restore_receipts].map(r => [String(r.id), r])); merged.set(id, receipt);
+    const receipts = new Map([...imported.restore_receipts, ...current.restore_receipts].map(r => [String(r.id), r])); receipts.set(id, receipt);
     const quota = mergeQuotaEvidence(current.quota_state[0], current.quota_events, imported.quota_state[0], imported.quota_events, now);
-    const data: BackupData = { ...imported, ...quota, app_state: [{ ...incoming, profile_id: local.profile_id, created_count: count, order_number_seq: seq }], backup_state: [{ id: 1, usage_receipt_id: id, media_generation: generation, last_created_at: current.backup_state[0].last_created_at }], restore_receipts: [...merged.values()] };
-    await validateDataAsync(data, sha256);
-    const triggers = (await objects(db)).filter(o => o.type === 'trigger');
+    const data: BackupData = { ...imported, ...quota, app_state: [{ ...incoming, profile_id: local.profile_id, created_count: count, order_number_seq: seq }], backup_state: [{ id: 1, usage_receipt_id: id, media_generation: generation, last_created_at: current.backup_state[0].last_created_at }], restore_receipts: [...receipts.values()] };
+    validateStructure(data);
+    const triggers = (await objects(db)).filter(o => o.type === 'trigger' && !FINANCIAL_LEDGER_TABLES.some(table => table === o.tbl_name));
     await db.exec('PRAGMA defer_foreign_keys=ON;');
     for (const t of triggers) { if (!/^[a-z_]+$/.test(t.name)) failBackup('本機觸發器名稱無效。'); await db.exec(`DROP TRIGGER ${t.name}`); }
     for (const table of [...TABLES].reverse()) await db.exec(`DELETE FROM ${table}`);
@@ -294,6 +324,7 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
       await db.run(`INSERT INTO ${table}(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, columns.map(c => row[c]));
     }
     for (const t of triggers) await db.exec(t.sql);
+    if (append) await appendFinancialLedger(db, append);
     await readBackupData(db, sha256); await afterRows?.();
     await db.exec('COMMIT');
   } catch (error) {
