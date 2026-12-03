@@ -8,6 +8,7 @@ import { useLanguage } from '../i18n/react';
 import { errorMessage } from '../domain/model';
 import type { PaymentCopyKind } from '../domain/paymentMessage';
 import type { NoticeFileRecord } from '../domain/notice';
+import { isLinkNotice } from '../domain/notice';
 import { copyNativePaymentRequest } from '../data/paymentClipboardNative';
 import { NoticeFilesModal } from './NoticeFilesModal';
 import { ActionButton, TextAction, e } from './editorial';
@@ -37,7 +38,7 @@ export function PaymentRequestActions({ id, sourceRevision, createNotice = false
   useEffect(() => {
     let active = true;
     void store.getPaymentRequest(id).then(document => {
-      if (active) setResult({ key, eligible: document.version === 2, reason: '' });
+      if (active) setResult({ key, eligible: isLinkNotice(document), reason: '' });
     }).catch((cause: unknown) => {
       const problem = noticePreviewLoadProblem(cause);
       if (active) setResult({ key, eligible: false, reason: errorMessage(cause),

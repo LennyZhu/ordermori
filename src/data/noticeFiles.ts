@@ -6,6 +6,7 @@ import { DomainError } from '../domain/model';
 import { hasPngEnd, readNoticePngHeader } from '../domain/noticePng';
 import { noticeSourceKey } from '../domain/notice';
 import type { NoticeDocument, NoticeFileRecord } from '../domain/notice';
+import { NOTICE_V3_RECEIPT_OFFSET, noticeV3ReceiptChunk, verifyNoticeV3Receipt } from '../domain/noticeV3Receipt';
 import type { OrderStore } from './store';
 import { inspectNoticePixels } from '../domain/noticePixels';
 import type { NoticeInkRegion } from '../domain/noticePixels';
@@ -47,18 +48,52 @@ export async function persistNoticePng(store: OrderStore, document: NoticeDocume
   const id = randomUUID(); const relativePath = `payment-notices/${id}.png`;
   const target = new File(noticeFileUri({ id, relativePath })); let copied = false;
   try {
-    await folder().create({ intermediates: true, idempotent: true }); await new File(tempUri).copy(target, { overwrite: false }); copied = true;
+    await folder().create({ intermediates: true, idempotent: true });
+    const receipt = document.version === 3 ? noticeV3ReceiptChunk(sourceKey) : null;
+    if (receipt) {
+      await target.create({ overwrite: false }); copied = true;
+      await writeNoticeWithReceipt(new File(tempUri), target, original.bytes, receipt);
+    } else {
+      await new File(tempUri).copy(target, { overwrite: false }); copied = true;
+    }
     const saved = await inspectNoticePng(target.uri);
-    if (saved.sha256 !== original.sha256 || saved.bytes !== original.bytes || saved.width !== original.width || saved.height !== original.height) throw new DomainError('png', 'PNG 複製完整性檢查失敗，未保存。');
+    if ((!receipt && saved.sha256 !== original.sha256) || saved.bytes !== original.bytes + (receipt?.length ?? 0) ||
+      saved.width !== original.width || saved.height !== original.height) throw new DomainError('png', 'PNG 複製完整性檢查失敗，未保存。');
     const record: NoticeFileRecord = { id, orderId: document.orderId, shopId: document.shopId, orderRevision: document.orderRevision,
       preferencesRevision: document.preferencesRevision, template: document.template, locale: document.locale, ...(document.branding === '' ? { branding: '' as const } : {}), relativePath, ...saved,
       dataHash: await digestStringAsync(CryptoDigestAlgorithm.SHA256, sourceKey), createdAt: new Date().toISOString() };
+    if (document.version === 3) {
+      const handle = target.open(FileMode.ReadOnly);
+      try {
+        await verifyNoticeV3Receipt(async (offset, length) => { handle.offset = offset; return handle.readBytes(length); }, saved.bytes, {
+          file: record, preferencesRevision: document.preferencesRevision,
+          order: { id: document.orderId, shop_id: document.shopId, order_number: document.number, creation_request_id: document.requestId,
+            created_at: document.createdAt, revision: document.orderRevision, currency: document.currency, minor_unit_digits: document.minorUnitDigits },
+        }, value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value));
+      } finally { handle.close(); }
+    }
     await store.recordNoticeFile(record, sourceKey, active); return record;
   } catch (cause) {
     if (copied && target.exists) { try { await target.delete(); } catch { /* Unreferenced output only; never remove source QR assets. */ } }
     if (cause instanceof DomainError) throw cause;
     throw new DomainError('notice', 'PNG 未能安全保存，請檢查裝置空間後重試。訂單、額度及原圖未變更。');
   }
+}
+async function writeNoticeWithReceipt(source: File, target: File, bytes: number, receipt: Uint8Array) {
+  const input = source.open(FileMode.ReadOnly);
+  try {
+    const output = target.open(FileMode.WriteOnly);
+    try {
+      const write = async (length: number) => {
+        const part = await input.readBytes(length);
+        if (part.length !== length) throw new DomainError('png', 'PNG 複製完整性檢查失敗，未保存。');
+        await output.writeBytes(part);
+      };
+      await write(NOTICE_V3_RECEIPT_OFFSET);
+      await output.writeBytes(receipt);
+      for (let at = NOTICE_V3_RECEIPT_OFFSET; at < bytes; at += 65536) await write(Math.min(65536, bytes - at));
+    } finally { output.close(); }
+  } finally { input.close(); }
 }
 export async function verifyNoticeFile(record: NoticeFileRecord) {
   const uri = noticeFileUri(record), actual = await inspectNoticePng(uri);

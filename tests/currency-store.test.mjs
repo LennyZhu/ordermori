@@ -113,12 +113,13 @@ test('[B1B draft] only an empty draft can switch currency, with explicit raw tex
     await assert.rejects(f.store.saveCurrencyDraft(d.requestId,3,{...pending,input:{...pending.input,payment:{...pending.input.payment,confirmationToken:'synthetic'}}}));
   }finally{f.db.close();}
 });
-for(const currency of ['TWD','JPY','KRW']) test(`[B1B isolation] ${currency} old pages, editing, notices and copy never interpret minor units as HKD`,async()=>{
+for(const currency of ['TWD','JPY','KRW']) test(`[B1B/B3 isolation] ${currency} legacy editing rejects, and formal outputs require a payment snapshot`,async()=>{
   const f=await setup(currency);try{
     const {id,input}=await create(f,currency),d=await f.store.getCurrencyOrder(id);
-    for(const run of [()=>f.store.getHome(),()=>f.store.getOrder(id),()=>f.store.getStoredOrder(id),()=>f.store.getNoticeContext(id),()=>f.store.getPaymentRequest(id),
+    for(const run of [()=>f.store.getHome(),()=>f.store.getOrder(id),()=>f.store.getStoredOrder(id),()=>f.store.getPaymentRequest(id),
       ()=>f.store.updateOrder(id,1,input.input),()=>f.store.preparePaymentLinkReview({orderId:id,revision:1},input.input)]) await assert.rejects(run());
     assert.throws(()=>toInput(d));
+    assert.equal((await f.store.getNoticeContext(id)).detail.order.currency,currency);
     assert.throws(()=>buildNotice({detail:d,payment:null,preferences:{}}));
     let writes=0;for(const kind of ['message','link']) await assert.rejects(f.store.copyPaymentRequest(id,kind,async()=>{writes++;return true;}));assert.equal(writes,0);
     if(currency==='JPY'||currency==='KRW') await assert.rejects(f.store.updateCurrencyOrder(id,1,value(currency,{items:[{id:'a',name:'A',price:'100.00',quantity:'1'}]})));

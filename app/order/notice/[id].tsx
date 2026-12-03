@@ -268,7 +268,10 @@ function NoticeWorkspace({ document: initialDocument, file, width, onSaved, head
     </View>
     <View style={{ paddingHorizontal: 20, gap: 8 }}>
       {!!state.error && <ErrorNotice message={state.error} />}
-      {preview && <Text style={e.caption}>{document.version === 2 ? tr('請核對首末商品、總額、收款服務、付款網域及頁尾；圖片不包含完整付款連結。') : tr`${tr(templateName[document.template])} PNG · ${preview.width} × ${preview.height} px · ${reused ? tr("本機已儲存圖片") : tr`擷取 ${(preview.captureMs / 1000).toFixed(2)} 秒`}。請核對首末商品、總額、收款碼及頁尾；尺寸吻合不等於內容或掃碼驗證通過。`}</Text>}
+      {preview && <Text style={e.caption}>{document.payment.kind === 'payment_link'
+        ? tr('請核對首末商品、總額、收款服務、付款網域及頁尾；圖片不包含完整付款連結。')
+        : document.version === 3 ? tr('請核對首末商品、應付總額、貨幣、銀行帳戶及頁尾。')
+        : tr`${tr(templateName[document.template])} PNG · ${preview.width} × ${preview.height} px · ${reused ? tr("本機已儲存圖片") : tr`擷取 ${(preview.captureMs / 1000).toFixed(2)} 秒`}。請核對首末商品、總額、收款碼及頁尾；尺寸吻合不等於內容或掃碼驗證通過。`}</Text>}
       {state.saved && <Text accessibilityLiveRegion="polite" style={[e.caption, { color: color.green }]}>{tr`PNG 已保存到 App 本機檔案。分享及相簿副本由你分別操作。`}</Text>}
       {state.saved && file ? <NoticeExportActions key={file.id} store={store} file={file} onBusyChange={setExporting} /> : <ActionButton title={state.saved ? tr("已儲存到本機檔案") : tr("產生並儲存 PNG")} icon="document-outline" disabled={exporting || !canSaveNoticePreview(state, identity, document.template)} busy={busy} onPress={() => { void save(); }} />}
       <TextAction title={state.error ? tr("重新產生預覽") : tr("重新產生 / 檢查內容")} disabled={busy || exporting} onPress={reset} />

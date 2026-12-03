@@ -16,12 +16,15 @@ import type { SchemaDiagnostic, SchemaDifference, SchemaEntry } from './schemaDi
 import { hasPaymentLinks, validateBackupPaymentLinks } from './paymentLinks.ts';
 import type { PaymentLinkSha256 } from '../domain/paymentLink.ts';
 import { unavailablePaymentLinkRuntime } from '../data/paymentLinkData.ts';
+import type { NoticeV3ReceiptRef } from '../domain/noticeV3Receipt.ts';
+import { NOTICE_TEMPLATES } from '../domain/notice.ts';
+import type { NoticeTemplate } from '../domain/notice.ts';
 
 export const TABLES = ['shops', 'app_state', 'orders', 'order_items', 'drafts', 'status_history', 'creation_ledger', 'payment_assets', 'payment_methods', 'shop_payment_defaults', 'order_payment_snapshots', 'notice_preferences', 'notice_files', 'backup_state', 'restore_receipts', 'catalog_products', 'quota_state', 'quota_events'] as const;
 export type Table = typeof TABLES[number];
 export type Row = Record<string, string | number | null>;
 export type BackupData = Record<Table, Row[]>;
-export interface MediaRef { path: string; size: number; sha256: string; width: number; height: number }
+export interface MediaRef { path: string; size: number; sha256: string; width: number; height: number; noticeV3?: NoticeV3ReceiptRef }
 export interface BackupSummary { orders: number; items: number; media: number; createdCount: number; profileId: string; schemaVersion: number; products?: number; quotaPeriod?: string | null; quotaUsed?: number }
 export interface SchemaObject { type: string; name: string; tbl_name: string; sql: string }
 export const objects = (db: DatabasePort) => db.all<SchemaObject>("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name");
@@ -231,7 +234,29 @@ function validateStructure(data: BackupData): BackupSummary {
 export function mediaReferences(data: BackupData): MediaRef[] {
   for (const r of data.payment_assets) if (!['image/png','image/jpeg'].includes(String(r.mime)) || r.relative_path !== `payment-assets/${r.id}.${r.mime === 'image/png' ? 'png' : 'jpg'}` || Number(r.byte_count) > 20*1024*1024 || Number(r.width)*Number(r.height)>40000000 || Math.max(Number(r.width),Number(r.height))>12000) failBackup('備份收款圖片記錄無效。');
   for (const r of data.notice_files) if (r.relative_path !== `payment-notices/${r.id}.png` || r.width !== 1080 || Number(r.height)*1080*12 > 256*1024*1024 || !/^[a-f0-9]{64}$/.test(String(r.data_hash))) failBackup('備份 PNG 記錄無效。');
-  const refs = [...data.payment_assets.map(r => ({ path: String(r.relative_path), size: Number(r.byte_count), sha256: String(r.sha256), width: Number(r.width), height: Number(r.height) })), ...data.notice_files.map(r => ({ path: String(r.relative_path), size: Number(r.byte_count), sha256: String(r.sha256), width: Number(r.width), height: Number(r.height) }))];
+  const ref = (r: Row): MediaRef => ({ path: String(r.relative_path), size: Number(r.byte_count), sha256: String(r.sha256), width: Number(r.width), height: Number(r.height) });
+  const orders = new Map(data.orders.map(row => [row.id, row]));
+  const preferences = new Map(data.notice_preferences.map(row => [row.order_id, row.revision]));
+  const noticeRefs = data.notice_files.map(r => {
+    const order = orders.get(r.order_id);
+    if (!order || order.shop_id !== r.shop_id) return failBackup('備份 PNG 記錄無效。');
+    const { currency, minorUnitDigits } = currencyContext(order);
+    if (currency === 'HKD') return ref(r);
+    const preferenceRevision = preferences.get(order.id) ?? 0;
+    const locale = r.locale;
+    if (!integer(r.order_revision) || Number(r.order_revision) < 1 || Number(r.order_revision) > Number(order.revision) ||
+      !integer(r.preferences_revision) || !integer(preferenceRevision) || Number(r.preferences_revision) > Number(preferenceRevision) ||
+      !NOTICE_TEMPLATES.includes(r.template as NoticeTemplate) || !isNoticeLocale(locale)) return failBackup('備份 PNG 記錄無效。');
+    return { ...ref(r), noticeV3: {
+      order: { id: String(order.id), shop_id: String(order.shop_id), order_number: String(order.order_number),
+        creation_request_id: String(order.creation_request_id), created_at: String(order.created_at), revision: Number(order.revision),
+        currency, minor_unit_digits: minorUnitDigits },
+      file: { orderId: String(r.order_id), shopId: String(r.shop_id), orderRevision: Number(r.order_revision), preferencesRevision: Number(r.preferences_revision),
+        template: r.template as NoticeTemplate, locale, branding: r.branding === '' ? '' as const : 'Made with OrderMori' as const, dataHash: String(r.data_hash) },
+      preferencesRevision: Number(preferenceRevision),
+    } };
+  });
+  const refs = [...data.payment_assets.map(ref), ...noticeRefs];
   const names = new Set(); let size = 0;
   for (const r of refs) { if (names.has(r.path) || !/^(payment-assets\/[a-f0-9-]{36}\.(png|jpg)|payment-notices\/[a-f0-9-]{36}\.png)$/.test(r.path) || !integer(r.size) || r.size < 1 || r.size > LIMITS.file || !/^[a-f0-9]{64}$/.test(r.sha256) || !integer(r.width) || !integer(r.height) || !r.width || !r.height) failBackup('備份圖片記錄不完整或路徑無效。'); names.add(r.path); size += r.size; }
   if (size > LIMITS.total || refs.length + 2 > LIMITS.files) failBackup('備份圖片數量或總大小超出限制。');
@@ -245,11 +270,6 @@ export async function migrateInspected(db: DatabasePort) {
 // inside the same transaction. This allows insertion of already-paid history.
 // Rollback restores both schema and old data, including counter/lock triggers.
 export async function replaceData(db: DatabasePort, imported: BackupData, generation: string, id: string, now: string, afterRows?: () => Promise<void>, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256) {
-  assertProductionRestoreData(imported);
-  return replaceCurrencyData(db,imported,generation,id,now,afterRows,sha256);
-}
-// Explicit data interface; not used by the native production restore surface.
-export async function replaceCurrencyData(db: DatabasePort, imported: BackupData, generation: string, id: string, now: string, afterRows?: () => Promise<void>, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256) {
   if (!/^[a-f0-9-]{36}$/.test(generation)) failBackup('還原暫存目錄無效。');
   // Capture the candidate before awaiting crypto; caller mutation cannot change
   // an already-checked import between validation and replacement.
@@ -284,11 +304,4 @@ export async function replaceCurrencyData(db: DatabasePort, imported: BackupData
     }
     throw error;
   }
-}
-
-export function assertProductionRestoreData(data: BackupData) {
-  try {
-    if(data.orders.some(o=>currencyContext(o).currency!=='HKD') || data.catalog_products.some(p=>(p.currency??'HKD')!=='HKD') ||
-      data.shops.some(s=>(s.default_currency??'HKD')!=='HKD') || data.drafts.some(d=>{const p=JSON.parse(String(d.payload));return p.version===3 && p.currency!=='HKD';})) throw new Error('Unsupported restore currency');
-  } catch { failBackup('備份訂單幣種不支援。'); }
 }

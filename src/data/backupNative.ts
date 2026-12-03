@@ -9,13 +9,14 @@ import { databasePort, snapshotDatabase } from './native';
 import { businessMediaRoot } from './mediaRoot';
 import { CHUNK, copyEntry, failBackup, inspectArchive, LIMITS, textSource, writeArchive } from '../backup/archive';
 import type { ByteSource } from '../backup/archive';
-import { assertProductionRestoreData, checkSchema, mediaReferences, migrateInspected, readBackupData, replaceData, validateDataAsync } from '../backup/data';
+import { checkSchema, mediaReferences, migrateInspected, readBackupData, replaceData, validateDataAsync } from '../backup/data';
 import { paymentLinkRuntime } from './paymentLinkCrypto';
 import type { BackupData, BackupSummary, MediaRef } from '../backup/data';
 import { parseManifest, verifySummary } from '../backup/manifest';
 import type { Manifest, ManifestFile } from '../backup/manifest';
 import { DomainError } from '../domain/model';
 import { verifyBackupMedia } from '../backup/media';
+import { NOTICE_V3_RECEIPT_OFFSET } from '../domain/noticeV3Receipt';
 import { backupFileName, isBackupFileName, BACKUP_PICKER_OPTIONS, BACKUP_SHARE_OPTIONS } from '../backup/fileNames';
 import type { SchemaDiagnostic } from '../backup/schemaDiagnostics';
 const schemaLog = (stage: 'export-snapshot' | 'archive-inspect', report: SchemaDiagnostic) => {
@@ -43,9 +44,10 @@ async function checkMedia(base: Directory, refs: MediaRef[]) {
   await verifyBackupMedia(refs, {
     size: async path => { const file = new File(base,path); return file.exists ? file.size : null; },
     hash: path => new File(base,path).digest('SHA-256'),
-    header: path => { const file = new File(base,path); return sourceOf(file).read(0,Math.min(24,file.size)); },
+    header: path => { const file = new File(base,path); return sourceOf(file).read(0,Math.min(NOTICE_V3_RECEIPT_OFFSET + 8,file.size)); },
+    read: (path, offset, length) => sourceOf(new File(base,path)).read(offset,length),
     dimensions: path => Image.getSize(new File(base,path).uri),
-  });
+  }, paymentLinkRuntime.sha256);
 }
 async function loadData(dir: Directory, manifest?: Manifest): Promise<BackupData> {
   const raw = new File(dir, 'data.sqlite');
@@ -164,7 +166,6 @@ export async function restoreBackup(store: OrderStore, preview: BackupPreview) {
   try {
     await store.maintenance(async db => {
       const data = await loadData(candidate.dir,candidate.manifest);
-      assertProductionRestoreData(data);
       const refs = mediaReferences(data);
       diskSpace(refs.reduce((n,r) => n+r.size,0) + 2*LIMITS.database);
       await target.create({intermediates:true});

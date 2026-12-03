@@ -10,7 +10,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { language, tr } from '../src/i18n/index.ts';
-import { OrderStore, CURRENCY_NOTICE_UNAVAILABLE } from '../src/data/store.ts';
+import { OrderStore } from '../src/data/store.ts';
 import { currencyOrderInput, currencyOrderToInput, draftCurrencyChangeNeedsConfirmation, paymentSupportsCurrency } from '../src/domain/currencyOrder.ts';
 import { PAYMENT_KINDS, emptyPayment } from '../src/domain/payment.ts';
 import { paymentLinkSnapshotOfMethod } from '../src/domain/paymentLink.ts';
@@ -19,10 +19,8 @@ import { PaymentLinkReviewController } from '../src/ui/paymentLinkReview.ts';
 import { changeEditorPayment, draftFromEditor, editorFromDraft, evaluateEditor } from '../src/ui/paymentLinkEditor.ts';
 import { orderMoney } from '../src/ui/currencyPresentation.ts';
 import { orderProductDraft } from '../src/ui/productCurrencyEditor.ts';
-import { noticePreviewLoadProblem } from '../src/ui/noticePreviewProblem.ts';
 import { hasDraftInput } from '../src/ui/home.ts';
 import { buildNotice, noticeSourceKey } from '../src/domain/notice.ts';
-import { readBackupData, replaceData } from '../src/backup/data.ts';
 import { port, DATE } from './helpers/notice-bilingual.mjs';
 
 const url='https://checkout.example.invalid/pay?token=synthetic+%2B';
@@ -219,7 +217,7 @@ test('[B2B-2 SQLite] a mixed-currency home returns all orders in existing order 
   } finally{db.close();}
 });
 
-for(const code of SUPPORTED_CURRENCIES) test(`[B2B-2 SQLite] ${code} confirmed link remains intact across output gating and HKD source stays compatible`,async()=>{
+for(const code of SUPPORTED_CURRENCIES) test(`[B2B/B3 SQLite] ${code} confirmed link remains intact through formal output and shop-default change`,async()=>{
   const {db,store}=await setup(code);
   try {
     await store.saveShop('Synthetic shop','');
@@ -230,30 +228,14 @@ for(const code of SUPPORTED_CURRENCIES) test(`[B2B-2 SQLite] ${code} confirmed l
     const id=await store.createCurrencyOrder(d.requestId,currencyOrderInput(input,code),{paymentLinkConfirmationToken:confirmationToken});
     const before=await store.getCurrencyOrder(id);
     assert.equal(before.payment.confirmed,true);
-    let copies=[];
-    if(code==='HKD') {
-      const document=await store.getPaymentRequest(id),key=noticeSourceKey(document);
-      assert.equal(document.version,2);assert.equal(document.currency,'HKD');
-      assert.equal(noticeSourceKey(buildNotice(await store.getNoticeContext(id))),key);
-      await setDefault(store,'JPY');
-      await store.copyPaymentRequest(id,'message',async text=>{copies.push(text);return true;});
-      await store.copyPaymentRequest(id,'link',async text=>{copies.push(text);return true;});
-      assert.equal(copies[1],url);assert.match(copies[0],/HKD/);
-      assert.equal(noticeSourceKey(await store.getPaymentRequest(id)),key);
-    } else {
-      const codeError={code:'notice_currency'};
-      await assert.rejects(store.getNoticeContext(id),cause=>{
-        assert.deepEqual(noticePreviewLoadProblem(cause),{reason:CURRENCY_NOTICE_UNAVAILABLE});
-        return cause.code===codeError.code;
-      });
-      await assert.rejects(store.getPaymentRequest(id),codeError);
-      for(const type of ['message','link']) await assert.rejects(store.copyPaymentRequest(id,type,async text=>{copies.push(text);return true;}),codeError);
-      await assert.rejects(store.handoffNoticeFile({orderId:id},async()=>{copies.push('PNG');}),codeError);
-      await assert.rejects(store.recordNoticeFile({orderId:id},'synthetic'),codeError);
-      assert.deepEqual(copies,[]);
-      const data=await readBackupData(port(db),async source=>createHash('sha256').update(source).digest('hex'));
-      await assert.rejects(replaceData(port(db),data,randomUUID(),randomUUID(),DATE),{code:'backup'});
-    }
+    const copies=[],document=await store.getPaymentRequest(id),key=noticeSourceKey(document);
+    assert.equal(document.version,code==='HKD'?2:3);assert.equal(document.currency,code);
+    assert.equal(noticeSourceKey(buildNotice(await store.getNoticeContext(id))),key);
+    await setDefault(store,code==='JPY'?'TWD':'JPY');
+    await store.copyPaymentRequest(id,'message',async text=>{copies.push(text);return true;});
+    await store.copyPaymentRequest(id,'link',async text=>{copies.push(text);return true;});
+    assert.equal(copies[1],url);assert.ok(copies[0].includes(code));
+    assert.equal(noticeSourceKey(await store.getPaymentRequest(id)),key);
     assert.deepEqual(await store.getCurrencyOrder(id),before);
   } finally{db.close();}
 });

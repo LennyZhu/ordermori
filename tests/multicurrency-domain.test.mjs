@@ -16,7 +16,7 @@ import { productPriceInput } from '../src/domain/catalog.ts';
 import { paymentLinkBindingSource, buildPaymentLinkConfirmation, paymentLinkBindingMatches,
   paymentLinkSnapshotOfMethod, validatePaymentLinkSnapshot } from '../src/domain/paymentLink.ts';
 import { SCHEMA_VERSION, MIGRATIONS } from '../src/data/migrations.ts';
-import { checkSchema, readBackupData, validateData, assertProductionRestoreData } from '../src/backup/data.ts';
+import { checkSchema, readBackupData, validateData, validateDataAsync } from '../src/backup/data.ts';
 import { fixture, order, port, DATE } from './helpers/notice-bilingual.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -339,15 +339,15 @@ test('[B1A production boundary] legacy string OrderInput rejects extra non-HKD c
     assert.equal(f.db.prepare('SELECT count(*) n FROM orders').get().n,0);
   } finally { f.db.close(); }
 });
-test('[B1A production] backup business validation still rejects non-HKD and production restore remains HKD-only at v13', async () => {
+test('[B3 production] backup business validation rejects unsupported currency and mismatched precision at v13', async () => {
   const f = await fixture();
   try {
     await order(f);
     const data = await readBackupData(f.adapter);
     assert.equal(validateData(data).schemaVersion, 13);
-    for (const currency of ['TWD', 'JPY', 'KRW']) {
+    for (const currency of ['USD', 'JPY', 'KRW']) {
       const forged = structuredClone(data); forged.orders[0].currency = currency;
-      assert.throws(() => assertProductionRestoreData(forged), /備份訂單幣種不支援/);
+      await assert.rejects(validateDataAsync(forged), { code: 'backup' });
     }
     assert.equal(await checkSchema(f.adapter, async () => {
       const db = new DatabaseSync(':memory:'); return { db: port(db), close: async () => db.close() };

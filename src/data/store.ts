@@ -1,7 +1,6 @@
 import { assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
 import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail, CurrencyHomeData } from '../domain/currencyOrder.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
-import { isSupportedCurrency } from '../domain/staged/currency.ts';
 import { moneyFromMinor } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
@@ -15,7 +14,7 @@ import { monthlyQuota } from './monthlyQuota.ts';
 import type { Action, Filter, FormItem, History, HomeData, Order, OrderInput, OrderItem, Shop } from '../domain/model.ts';
 import { hasOptionalPayee, isQrPaymentKind, isPaymentKind, normalizePayment, paymentStatus, snapshotOf } from '../domain/payment.ts';
 import type { QrPaymentKind, PaymentAsset, PaymentChoice, PaymentInput, PaymentKind, PaymentMethod, PaymentSettings, PaymentSnapshot, QrState } from '../domain/payment.ts';
-import { buildNotice, defaultNoticePreferences, noticeSourceKey, noticeFileLocale, noticeFileBranding, NOTICE_TEMPLATES } from '../domain/notice.ts';
+import { buildNotice, defaultNoticePreferences, isLinkNotice, noticeSourceKey, noticeFileLocale, noticeFileBranding, NOTICE_TEMPLATES } from '../domain/notice.ts';
 import type { NoticeContext, NoticeFileRecord, NoticePreferences } from '../domain/notice.ts';
 import { noticeFailure, NoticeStageError } from '../domain/noticeDiagnostics.ts';
 import type { NoticeStage } from '../domain/noticeDiagnostics.ts';
@@ -41,8 +40,6 @@ interface PaymentRow { id: string; shop_id: string; kind: PaymentKind; payload: 
 interface AssetRow { id: string; shop_id: string; kind: QrPaymentKind; relative_path: string; mime: PaymentAsset['mime']; byte_count: number; sha256: string; width: number; height: number }
 interface LinkMethodRow { id: string; shop_id: string; kind: 'payment_link'; payload: string; revision: number; updated_at: string }
 interface LinkReview { target: LinkReviewTarget; key: string; editSeq: number | null; sourceHash: string; expires: number; token: string | null }
-
-export const CURRENCY_NOTICE_UNAVAILABLE='此開發階段暫未支援非 HKD 訂單的付款通知、圖片輸出及複製。';
 
 export class OrderStore {
   private paused = false;
@@ -565,11 +562,7 @@ export class OrderStore {
   }
   private async noticeContext(id: string): Promise<NoticeContext> {
     const order = await this.ownedOrder(id);
-    const currency = await this.db.first<{ currency: string }>('SELECT currency FROM orders WHERE id=? AND shop_id=?', [id, order.shop_id]);
-    if (isSupportedCurrency(currency?.currency) && currency.currency !== 'HKD') {
-      throw new DomainError('notice_currency', CURRENCY_NOTICE_UNAVAILABLE);
-    }
-    if (currency?.currency !== 'HKD') throw new DomainError('notice', '付款通知設定不支援。');
+    currencyContext(order);
     const payment = await this.readOrderPayment(order);
     const preferences = await this.db.first<{ template: NoticePreferences['template']; locale: 'zh-HK'; output_locale?: NoticePreferences['locale']; include_note: number; note_snapshot: string; revision: number; hide_branding?: number }>('SELECT * FROM notice_preferences WHERE order_id=? AND shop_id=?', [id, order.shop_id]);
     return { ...(this.entitlements.current().unlimited ? { canRemoveBranding: true } : {}), detail: { order, payment, items: await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position', [id, order.shop_id]), history: [], financialState: await this.orderFinancialState(order) },
@@ -583,7 +576,7 @@ export class OrderStore {
       catch (cause) { throw new NoticeStageError('settings-read', cause); }
     });
   }
-  // The single formal-request gate. noticeContext validates V2 using trusted
+  // The single formal-request gate. noticeContext validates links using trusted
   // crypto and actual identity/amount; buildNotice adds shared financial rules.
   private async paymentRequest(id: string) { return buildNotice(await this.noticeContext(id)); }
   async getPaymentRequest(id: string) {
@@ -596,7 +589,7 @@ export class OrderStore {
     return this.enqueue(async () => {
       if (kind !== 'message' && kind !== 'link') throw new DomainError('payment_copy', '未能複製付款資料，請重試。');
       const document = await this.paymentRequest(id);
-      if (document.version !== 2) throw new DomainError('payment_copy', '此訂單沒有可複製的付款連結。');
+      if (!isLinkNotice(document)) throw new DomainError('payment_copy', '此訂單沒有可複製的付款連結。');
       const raw = validatePaymentUrl(document.payment.paymentUrl).original;
       const text = kind === 'link' ? raw : buildPaymentMessage(document);
       if (!active()) throw new DomainError('payment_copy', '請返回此頁後再複製付款資料。');
@@ -653,7 +646,7 @@ export class OrderStore {
   async completeNoticeShopSnapshot(id: string, expected: number, confirmed: Pick<Shop, 'name' | 'description'>) {
     return this.enqueue(async () => {
       await this.atomic(async () => {
-        const order = await this.ownedOrder(id); assertHkdRecord(order); const shop = await this.db.first<Shop>('SELECT * FROM shops WHERE id=?', [order.shop_id]);
+        const order = await this.ownedOrder(id); currencyContext(order); const shop = await this.db.first<Shop>('SELECT * FROM shops WHERE id=?', [order.shop_id]);
         const protection = await this.orderFinancialState(order);
         if (protection === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
         if (!editable(order, protection) || order.revision !== expected || order.shop_name_snapshot.trim()) throw new DomainError('locked', '只可明確補齊仍可編輯、且缺少名稱的訂單；原有快照未變更。');
@@ -670,7 +663,7 @@ export class OrderStore {
       if (!active()) throw new DomainError('notice', '已離開頁面或 App 不在前景，未保存此次輸出。');
       if (noticeSourceKey(document) !== sourceKey || file.shopId !== document.shopId || file.orderRevision !== document.orderRevision || file.preferencesRevision !== document.preferencesRevision || file.template !== document.template || noticeFileLocale(file) !== document.locale || noticeFileBranding(file) !== document.branding) throw new DomainError('conflict', '產生期間訂單或通知設定已改變，未保存過期圖片。');
       if (!isNoticeLocale(noticeFileLocale(file)) || !/^[a-f0-9-]{36}$/.test(file.id) || file.relativePath !== `payment-notices/${file.id}.png` || file.width !== 1080 || !Number.isSafeInteger(file.height) || file.height <= 0 || file.width * file.height * 12 > 256 * 1024 * 1024 || !Number.isSafeInteger(file.bytes) || file.bytes <= 0 || !/^[a-f0-9]{64}$/.test(file.sha256) || !/^[a-f0-9]{64}$/.test(file.dataHash) || !Number.isFinite(Date.parse(file.createdAt))) throw new DomainError('notice', '付款通知檔案資料無效。');
-      if (document.version === 2 && file.dataHash !== await this.linkRuntime.sha256(sourceKey)) throw new DomainError('notice', '付款通知檔案資料無效。');
+      if (document.version !== 1 && file.dataHash !== await this.linkRuntime.sha256(sourceKey)) throw new DomainError('notice', '付款通知檔案資料無效。');
       if (!active()) throw new DomainError('notice', '已離開頁面或 App 不在前景，未保存此次輸出。');
       await this.db.run(`INSERT INTO notice_files(id,order_id,shop_id,order_revision,preferences_revision,template,relative_path,width,height,byte_count,sha256,data_hash,created_at,locale${file.branding !== undefined ? ",branding" : ""}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?${file.branding !== undefined ? ",?" : ""})`,
         [file.id, file.orderId, file.shopId, file.orderRevision, file.preferencesRevision, file.template, file.relativePath, file.width, file.height, file.bytes, file.sha256, file.dataHash, file.createdAt, noticeFileLocale(file), ...(file.branding !== undefined ? [file.branding] : [])]);

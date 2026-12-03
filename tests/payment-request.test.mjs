@@ -16,10 +16,10 @@ import { fixture, port, DATE } from './helpers/notice-bilingual.mjs';
 import { legacyNoticeContext } from './helpers/legacy-notice-context.mjs';
 import { OrderStore } from '../src/data/store.ts';
 import { blankInput, editable, DomainError } from '../src/domain/model.ts';
-import { paymentLinkSnapshotOfMethod } from '../src/domain/paymentLink.ts';
+import { buildCurrencyPaymentLinkConfirmation, paymentLinkSnapshotOfMethod } from '../src/domain/paymentLink.ts';
 import { pendingLink, editorFromOrder, validateEditorPaymentLink, draftFromEditor } from '../src/ui/paymentLinkEditor.ts';
 import { validatePaymentUrl, validateCurrentPaymentUrl } from '../src/domain/paymentLinkUrl.ts';
-import { buildNotice, firstNoticeLocale, noticeSourceKey, noticeTextBlocks } from '../src/domain/notice.ts';
+import { buildNotice, firstNoticeLocale, isLinkNotice, noticeSourceKey, noticeTextBlocks } from '../src/domain/notice.ts';
 import { buildPaymentMessage } from '../src/domain/paymentMessage.ts';
 import { PaymentRequestCopier } from '../src/domain/paymentClipboard.ts';
 import { prepareNoticeExport, NoticeExporter } from '../src/domain/noticeExport.ts';
@@ -195,6 +195,35 @@ test('[React SSR/native adapters] long payment domain is fully present without t
   const host = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.example.invalid:8443`, f = await setup({ url: `https://${host}/pay?secret=synthetic` }); try {
     const d = await f.store.getPaymentRequest(f.id); assert.ok(renderPaper(d).includes(host));
     assert.doesNotMatch(readFileSync('src/ui/NoticePaper.tsx', 'utf8'), /numberOfLines|ellipsizeMode/);
+  } finally { f.close(); }
+});
+test('[B3B React SSR/native adapters] both templates retain the full V3 strings for all currencies, languages and branding', async () => {
+  const f = await setup({ service: 'S'.repeat(120) });
+  try {
+    const link = await f.store.getNoticeContext(f.id), longName = '長品名'.repeat(40), max = Number.MAX_SAFE_INTEGER;
+    const amounts = { TWD: 'NT$90,071,992,547,409.91', JPY: '¥9,007,199,254,740,991', KRW: '₩9,007,199,254,740,991' };
+    for (const currency of Object.keys(amounts)) for (const kind of ['bank', 'payment_link']) {
+      const c = kind === 'bank' ? legacyNoticeContext('bank', 'editorial', 'zh-HK', false) : structuredClone(link);
+      const digits = currency === 'TWD' ? 2 : 0, o = c.detail.order;
+      Object.assign(o, { currency, minor_unit_digits: digits, subtotal_cents: max, total_cents: max, shipping_method: 'included', shipping_cents: 0, discount_cents: 0 });
+      const first = c.detail.items[0];
+      c.detail.items = [{ ...first, position: 0, name_snapshot: longName, quantity: 1, unit_price_cents: max, line_total_cents: max },
+        { ...first, id: randomUUID(), position: 1, name_snapshot: 'LAST PRODUCT', quantity: 999, unit_price_cents: 0, line_total_cents: 0 }];
+      if (kind === 'payment_link') c.detail.payment.confirmation = await buildCurrencyPaymentLinkConfirmation({
+        ...c.detail.payment, requestId: o.creation_request_id, totalMinor: max, currency, minorUnitDigits: digits,
+      }, sha);
+      for (const template of ['editorial', 'soft']) for (const locale of ['zh-HK', 'en']) for (const pro of [false, true]) {
+        const document = buildNotice({ ...c, preferences: { ...c.preferences, template, locale, removeBranding: true }, canRemoveBranding: pro });
+        const output = renderPaper(document);
+        assert.ok(output.includes(amounts[currency]) && output.includes(` · ${currency}`));
+        assert.ok(output.includes(longName) && output.includes('LAST PRODUCT') && output.includes('999'));
+        assert.equal(output.includes('Made with OrderMori'), !pro);
+        if (kind === 'payment_link') {
+          assert.ok(output.includes('xn--fsqu00a.example.invalid:8443'));
+          assert.doesNotMatch(output, /sig=|synthetic-token/);
+        } else assert.ok(output.includes(locale === 'en' ? 'Check that the account is suitable' : '轉帳前請核對適用的銀行帳戶'));
+      }
+    }
   } finally { f.close(); }
 });
 for (const locale of ['zh-HK', 'en']) test(`[message] ${locale} uses saved notice language and historical snapshots without private buyer/note/address`, async () => {
@@ -472,7 +501,7 @@ test('[component logic harness, no RN render] full secondary buttons, duplicate 
     return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; };
   const useRef = initial => { const i = cursor++; if (!(i in slots)) slots[i] = { current: initial }; return slots[i]; };
   const recordEffect = (fn, deps) => { const i = cursor++; if (!slots[i] || deps.some((v, n) => v !== slots[i][n])) { slots[i] = deps; pendingEffects.push(fn); } };
-  const store = { getPaymentRequest: async () => ({ version: 2 }), listNoticeFiles: async () => [] };
+  const store = { getPaymentRequest: async () => ({ version: 2, payment: { kind: 'payment_link' } }), listNoticeFiles: async () => [] };
   const module = { exports: {} }, code = ts.transpileModule(readFileSync('src/ui/PaymentRequestActions.tsx', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
   runInNewContext(code, { module, exports: module.exports, require: name => {
     if (name === 'react') return { useState, useRef, useEffect: recordEffect, useCallback: fn => fn };
@@ -483,6 +512,7 @@ test('[component logic harness, no RN render] full secondary buttons, duplicate 
     if (name === '../i18n') return { tr: text => text, trMessage: text => text };
     if (name === '../i18n/react') return { useLanguage: () => ({ locale: 'zh-HK' }) };
     if (name === '../domain/model') return { errorMessage: e => e.message };
+    if (name === '../domain/notice') return { isLinkNotice };
     if (name === '../data/paymentClipboardNative') return { copyNativePaymentRequest: async () => { calls++; await wait.promise; if (fail) throw new DomainError('clipboard_unavailable', '暫時無法使用系統剪貼簿，請稍後再試。'); return '付款連結已複製，請自行傳送給客人。'; } };
     if (name === './editorial') return { ActionButton: 'ActionButton', TextAction: 'TextAction', e: {} };
     if (name === './theme') return { color: {}, tokens: { page: 20 } };

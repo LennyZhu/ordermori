@@ -9,7 +9,6 @@ import { useApp } from '../../src/AppProvider';
 import { availableActions, editable, errorMessage, financialProtectionMessage } from '../../src/domain/model';
 import type { Action, Order } from '../../src/domain/model';
 import type { CurrencyOrder, CurrencyOrderDetail } from '../../src/domain/currencyOrder';
-import { CURRENCY_NOTICE_UNAVAILABLE } from '../../src/data/store';
 import { orderMoney } from '../../src/ui/currencyPresentation';
 import { Button, ErrorNotice, Loading, color, dateText, s, shippingText, statusText } from '../../src/ui/common';
 import { ActionButton, AmountRow, CompactField, OrderStates, SectionHeading, TextAction, e } from '../../src/ui/editorial';
@@ -104,8 +103,7 @@ export default function OrderDetailScreen() {
         </View>
       </View>
       <OrderPaymentSection currency={order.currency} value={data.payment} readOnly />
-      {order.currency!=='HKD' ? <View style={[e.surface,e.inset]}><Text style={e.caption}>{trMessage(CURRENCY_NOTICE_UNAVAILABLE)}</Text></View> :
-        data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={editable(order, data.financialState)} createNotice /> :
+      {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={editable(order, data.financialState)} createNotice /> :
         <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
       {actions.length > 0 && <View style={{ gap: 10 }}><SectionHeading title={tr("跟進訂單")} />
         <Text style={e.caption}>{tr`手動登記事實；App 不核實到帳、不寄貨，亦不執行退款。`}</Text>
