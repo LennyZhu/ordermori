@@ -12,6 +12,16 @@ import { errorMessage, FREE_LIMIT } from '../../src/domain/model';
 import { ActionButton, AmountRow, SectionHeading, e } from '../../src/ui/editorial';
 import { ErrorNotice, color, s } from '../../src/ui/common';
 
+function impactMessage({impact}: BackupPreview) {
+  if (!impact?.total) return '';
+  const {arrivals,notes,settings} = impact;
+  return [
+    tr`到貨紀錄：刪除 ${arrivals.removed}，覆寫 ${arrivals.replaced}`,
+    tr`內部備註：刪除 ${notes.removed}，覆寫 ${notes.replaced}`,
+    tr`追蹤設定：刪除 ${settings.removed}，覆寫 ${settings.replaced}`,
+  ].join('\n');
+}
+
 const date = (value: string) => uiDate(value);
 export default function BackupScreen() {
   useLanguage();
@@ -41,11 +51,13 @@ export default function BackupScreen() {
   }
   function restore() {
     if (!selected || lock.current) return;
-    Alert.alert(tr("取代此裝置的資料？"),tr("還原將取代此裝置現有的店舖及訂單資料，建議先建立備份。常用商品庫亦會取代；舊備份沒有商品時還原為空庫。不合併訂單、不恢復 Pro，保留本機與備份已知的月度建立記錄，用量不回退。"),[
-      {text:tr("取消"),style:'cancel'}, {text:tr("確認還原並取代"),style:'destructive',onPress:() => {
-        if (lock.current || !selectedRef.current) return;
+    const impact = impactMessage(selected);
+    const warning = tr("還原將取代此裝置現有的店舖及訂單資料，建議先建立備份。常用商品庫亦會取代；舊備份沒有商品時還原為空庫。不合併訂單、不恢復 Pro，保留本機與備份已知的月度建立記錄，用量不回退。");
+    Alert.alert(tr("取代此裝置的資料？"),impact ? [impact,warning].join('\n\n') : warning,[
+      {text:tr("取消"),style:'cancel'}, {text:impact ? tr('確認刪除或覆寫並還原') : tr("確認還原並取代"),style:'destructive',onPress:() => {
+        if (lock.current || selectedRef.current !== selected) return;
         const preview=selectedRef.current; selectedRef.current=null; // Provider owns the restore lease while pages unmount.
-        lock.current=true; void restoreData(preview);
+        lock.current=true; void restoreData(preview,!!impact);
       }},
     ]);
   }
@@ -56,7 +68,7 @@ export default function BackupScreen() {
     <Text style={e.caption}>{tr('備份包含完整訂單、收款資料及可能含存取權杖的付款連結，檔案未加密。請只儲存到可信位置，不要把完整備份傳給客人。')}</Text>
     <View style={{gap:10}}><ActionButton title={tr("建立備份")} icon="archive-outline" busy={!!busy && busy.startsWith('正在建立')} disabled={!!busy} onPress={build}/>
       <ActionButton title={tr("從備份還原")} icon="document-outline" secondary disabled={!!busy} onPress={() => { void run("正在只讀檢查備份…",async() => {
-        const preview=await chooseBackup();
+        const preview=await chooseBackup(store);
         if (!preview) { setMessage('已取消選擇，現有資料未變更。'); return; }
         await releaseBackup(selectedRef.current); selectedRef.current=preview; if(alive.current)setSelected(preview);
       }); }}/>
@@ -69,6 +81,7 @@ export default function BackupScreen() {
       <ActionButton secondary title={tr("儲存到檔案")} icon="share-outline" disabled={!!busy} onPress={() => { void run("正在開啟系統面板…",async() => setMessage(await exportBackup(created))); }}/>
       <Text style={e.caption}>{tr`在系統面板選擇「儲存到檔案」，可選 Files、iCloud Drive 或你提供的其他位置。關閉／取消面板不代表已儲存。`}</Text></View>}
     {selected && <View style={{gap:12}}><View style={e.divider}/><SectionHeading title={tr("還原前確認")}/><Summary preview={selected}/>
+      {!!selected.impact?.total && <Text style={e.body}>{impactMessage(selected)}</Text>}
       <Text style={e.body}>{tr`還原將取代此裝置現有的店舖及訂單資料。`}</Text>
       <Text style={e.caption}>{tr`本機會保留已知的付款及退款證據。若備份的訂單紀錄與這些證據衝突，整份備份將無法還原。`}</Text>
       <Text style={e.caption}>{tr`常用商品庫會一併取代；舊備份沒有商品時還原為空庫。保留各月已知建立記錄及最高月份，不因還原重發額度。備份不授予 Pro；卸載或完全抹除後無法保證保留用量。`}</Text>

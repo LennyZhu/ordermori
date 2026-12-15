@@ -31,12 +31,15 @@ const styles = StyleSheet.create({
   pill: {flexDirection:'row',alignItems:'center',gap:4,paddingHorizontal:10,paddingVertical:4,borderRadius:14,maxWidth:'100%'},
 });
 
-export function ArrivalProgress({summary}: {summary: Pick<Arrivals,'total'|'arrived'|'pending'|'out_of_stock'|'untracked'>}) {
+export function ArrivalProgress({summary,onBatch,busy}: {onBatch?:()=>void;busy?:boolean;summary: Pick<Arrivals,'total'|'arrived'|'pending'|'out_of_stock'|'untracked'>}) {
   if (summary.total === summary.untracked) return <Text style={e.caption}>{tr('未追蹤到貨')}</Text>;
   const states = (['arrived','pending','out_of_stock','untracked'] as const)
     .filter(key => key !== 'untracked' || summary.untracked > 0);
   return <View style={{gap:6,marginVertical:4}}>
-    <Text style={e.fieldLabel}>{tr('到貨進度')}</Text>
+    <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
+      <Text style={e.fieldLabel}>{tr('到貨進度')}</Text>
+      {onBatch && <TextAction title={tr('批量到貨')} disabled={busy} onPress={onBatch} />}
+    </View>
     <View style={styles.track} accessible={false}>
       {states.filter(key=>summary[key]>0).map(key=><View key={key}
         style={{flex:summary[key],backgroundColor:tones[key].fill}} />)}
@@ -70,7 +73,7 @@ export function useArrivalControls(id: string, order?: Order, inconsistent = fal
   const current = data && data.orderId === id && data.orderRevision === order?.revision ? data : null;
   const enabled = !!current?.settings.enabled;
   const permissions = order && managementPermissions(order,!!current?.evidenceValid && !inconsistent,enabled);
-  function apply(item?: ArrivalItem, status?: ArrivalStatus) {
+  function apply(action: 'start' | 'batch' | {item:ArrivalItem; status:ArrivalStatus}) {
     if (!permissions?.arrival || !current) return;
     const target = {orderId:id,orderRevision:current.orderRevision,settingsRevision:current.settings.revision};
     const write = async (confirmCompleted: boolean) => {
@@ -78,12 +81,20 @@ export function useArrivalControls(id: string, order?: Order, inconsistent = fal
       lock.current = true; setBusy(true); setError('');
       try {
         const confirmed = {...target,confirmCompleted};
-        if (item && status) await store.setItemArrivalStatus(confirmed,item.id,item.revision,status);
+        if (action === 'batch') await store.markPendingArrived(confirmed,current.items);
+        else if (action !== 'start') await store.setItemArrivalStatus(confirmed,action.item.id,action.item.revision,action.status);
         else await store.startOrderArrivalTracking(confirmed);
       } catch (cause) { setError(errorMessage(cause)); }
       finally { lock.current = false; setBusy(false); }
     };
-    if (permissions.confirmCompleted) {
+    if (action === 'batch') {
+      const message = tr`將 ${current.pending} 項未到貨商品標記為已到貨。其他商品維持不變。`;
+      Alert.alert(permissions.confirmCompleted ? tr('更正到貨紀錄？') : tr('批量到貨'),
+        permissions.confirmCompleted ? [tr('請確認要更正已完成訂單的到貨資料。'),message].join('\n') : message,[
+          {text:tr('取消'),style:'cancel'},
+          {text:permissions.confirmCompleted ? tr('確認更正') : tr('確認到貨'),onPress:()=>{void write(permissions.confirmCompleted);}},
+        ]);
+    } else if (permissions.confirmCompleted) {
       Alert.alert(tr('更正到貨紀錄？'),tr('請確認要更正已完成訂單的到貨資料。'),[
         {text:tr('取消'),style:'cancel'}, {text:tr('確認更正'),onPress:()=>{void write(true);}},
       ]);
@@ -105,7 +116,7 @@ export function useArrivalControls(id: string, order?: Order, inconsistent = fal
       style={({pressed})=>[styles.target,(pressed || busy) && e.pressed]}
       onPress={()=>Alert.alert(product.name_snapshot,tr('選擇到貨狀態'),[
         ...arrivalStatuses.filter(value=>value!==item.status).map(value=>({
-          text:statusLabel(value),onPress:()=>apply(item,value),
+          text:statusLabel(value),onPress:()=>apply({item,status:value}),
         })),{text:tr('取消'),style:'cancel'},
       ])}>
       {pill}
@@ -113,10 +124,11 @@ export function useArrivalControls(id: string, order?: Order, inconsistent = fal
   }
   const header = <>
     {enabled && current && <View style={{gap:4}}>
-      <ArrivalProgress summary={current} />
+      <ArrivalProgress summary={current} busy={busy} onBatch={permissions?.arrival && current.pending>0
+        ? ()=>apply('batch') : undefined} />
       {current.untracked>0 && permissions?.arrival && <TextAction disabled={busy}
         title={current.untracked===current.total ? tr('開始追蹤本單') : tr('追蹤其餘商品')}
-        icon="cube-outline" onPress={()=>apply()} />}
+        icon="cube-outline" onPress={()=>apply('start')} />}
     </View>}
     {current && !current.evidenceValid && !inconsistent && <Text style={e.error}>{tr(financialProtectionMessage)}</Text>}
     {!!error && <ErrorNotice message={trMessage(error)} retry={()=>setRetry(n=>n+1)} />}

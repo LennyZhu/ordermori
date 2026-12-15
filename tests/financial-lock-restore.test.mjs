@@ -46,7 +46,7 @@ async function setup(t, version) {
       const folder = join(native.work, readdirSync(native.work).find(name => !before.has(name)));
       return join(folder, readdirSync(folder).find(name => name.endsWith('.ordermori.zip')));
     },
-    async preview(path) { native.choose(path); return native.backup.chooseBackup(); },
+    async preview(path) { native.choose(path); return native.backup.chooseBackup(app.store); },
     async restore(path) { await native.backup.restoreBackup(app.store, await this.preview(path)); },
     async restart() {
       app.db.close();
@@ -558,4 +558,76 @@ test('[A1] Manifest v1 production ZIP restores disabled tracking, notes, PNG and
     assert.deepEqual(actual[table],expected[table],table);
   assert.equal((await fresh.app.store.getOrderInternalNote(id)).content,'private');
   assert.equal((await fresh.app.store.getShopArrivalSettings()).enabled,false);
+});
+
+test('[A3] v15 preview shows each deletion, cancellation and missing approval keep all local data',async t=>{
+  const legacy=await setup(t,15), f=await setup(t);
+  const id=await order(legacy.app,{count:2}), path=join(legacy.app.dir,'old.sqlite');
+  legacy.app.db.prepare('VACUUM INTO ?').run(path);
+  const zip=await makeZip(legacy.app.dir,path,{...await validateDataAsync(await read(legacy.app),sha256),schemaVersion:15});
+  await f.restore(zip);
+  await f.restart();
+  const s=f.app.store, backup=f.native.backup;
+  await s.saveShopArrivalSettings('synthetic-shop',0,true);
+  await s.startOrderArrivalTracking({orderId:id,orderRevision:1,settingsRevision:1});
+  await s.saveOrderInternalNote(id,1,0,'private');
+  const before=await read(f.app), preview=await f.preview(zip);
+  assert.deepEqual(preview.impact,{arrivals:{removed:2,replaced:0},notes:{removed:1,replaced:0},settings:{removed:1,replaced:0},total:4});
+  await backup.releaseBackup(preview);
+  await assert.rejects(backup.restoreBackup(s,preview,true),/預覽已失效/);
+  assert.deepEqual(await read(f.app),before);
+  await assert.rejects(backup.restoreBackup(s,await f.preview(zip)),/請先確認/);
+  assert.deepEqual(await read(f.app),before);
+  await backup.restoreBackup(s,await f.preview(zip),true);
+  await f.restart();
+  const after=await read(f.app);
+  for(const table of ['order_internal_notes','order_item_arrivals','shop_arrival_settings']) assert.deepEqual(after[table],[]);
+  assert.equal(after.order_items.length,2);
+});
+
+test('[A3] same IDs and timestamps detect replacements and reject changed content even at identical revisions and counts',async t=>{
+  const f=await setup(t),s=f.app.store;
+  await s.saveShopArrivalSettings('synthetic-shop',0,true);
+  const id=await order(f.app), item=(await s.getOrderArrivals(id)).items[0];
+  await s.saveOrderInternalNote(id,1,0,'first');
+  const zip=await f.save();
+  await s.setItemArrivalStatus({orderId:id,orderRevision:1,settingsRevision:1},item.id,1,'out_of_stock');
+  await s.saveShopArrivalSettings('synthetic-shop',1,false);
+  f.app.db.prepare('UPDATE order_internal_notes SET content=?').run('second');
+  const preview=await f.preview(zip);
+  assert.deepEqual(preview.impact,{arrivals:{removed:0,replaced:1},notes:{removed:0,replaced:1},settings:{removed:0,replaced:1},total:3});
+  f.app.db.prepare('UPDATE order_internal_notes SET content=?').run('third');
+  const before=await read(f.app);
+  await assert.rejects(f.native.backup.restoreBackup(s,preview,true),/重新選擇備份/);
+  assert.deepEqual(await read(f.app),before);
+  await f.native.backup.restoreBackup(s,await f.preview(zip),true);
+  await f.restart();
+  assert.equal((await f.app.store.getOrderInternalNote(id)).content,'first');
+  assert.equal((await f.app.store.getOrderArrivals(id)).pending,1);
+});
+
+test('[A3] empty impact preview also expires if local data or selected archive changes',async t=>{
+  const f=await setup(t),s=f.app.store,id=await order(f.app),zip=await f.save();
+  const preview=await f.preview(zip);
+  assert.equal(preview.impact.total,0);
+  await s.saveOrderInternalNote(id,1,0,'added later');
+  const before=await read(f.app);
+  await assert.rejects(f.native.backup.restoreBackup(s,preview,true),/重新選擇備份/);
+  const folders=new Set(readdirSync(f.native.work)), fresh=await f.preview(zip);
+  const folder=readdirSync(f.native.work).find(name=>!folders.has(name));
+  writeFileSync(join(f.native.work,folder,'input.ordermori'),'changed');
+  await assert.rejects(f.native.backup.restoreBackup(s,fresh,true),/重新選擇備份/);
+  assert.deepEqual(await read(f.app),before);
+});
+
+test('[A3] destructive approval cannot bypass a financial conflict, even after preview',async t=>{
+  const f=await setup(t),s=f.app.store,id=await order(f.app),zip=await f.save();
+  await s.saveOrderInternalNote(id,1,0,'local');
+  const preview=await f.preview(zip);
+  assert.equal(preview.impact.total,1);
+  await s.changeStatus(id,1,'mark_paid','');
+  const before=await read(f.app);
+  for(const choice of [preview,await f.preview(zip)])
+    await assert.rejects(f.native.backup.restoreBackup(s,choice,true),rejected);
+  assert.deepEqual(await read(f.app),before);
 });

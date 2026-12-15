@@ -12,7 +12,7 @@ import { errorMessage } from './domain/model';
 import { quotaRefreshDelay } from './domain/quota';
 import { Button, Loading, s } from './ui/common';
 
-const Context = createContext<{ store: OrderStore; version: number; restoreData: (preview: BackupPreview) => Promise<void>; restoreResult: string } | null>(null);
+const Context = createContext<{ store: OrderStore; version: number; restoreData: (preview: BackupPreview, confirmedManagement: boolean) => Promise<void>; restoreResult: string } | null>(null);
 export function AppProvider({ children }: { children: ReactNode }) {
   useLanguage();
   const [store, setStore] = useState<OrderStore | null>(null);
@@ -23,12 +23,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [restoreResult, setRestoreResult] = useState('');
   const restoreLock = useRef(false);
   const [session, setSession] = useState(0);
-  async function restoreData(preview: BackupPreview) {
+  async function restoreData(preview: BackupPreview, confirmedManagement: boolean) {
     if (!store || restoreLock.current) return;
     restoreLock.current = true;
     setRestoring(true); setRestoreResult('');
     try {
-      await restoreBackup(store, preview);
+      await restoreBackup(store, preview, confirmedManagement);
       setRestoreResult('還原完成。店舖、訂單及圖片已重新載入；已記錄的月度用量不會回退。');
     } catch (cause) { setRestoreResult(errorMessage(cause)); }
     finally {

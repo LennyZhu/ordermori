@@ -1,4 +1,6 @@
-import { trackedEdits, progress, statusLabel, managementPermissions } from '../src/ui/arrivalPresentation.ts';
+import { reviewRestore } from '../src/backup/restoreReview.ts';
+import { webFinancialDigest } from '../src/data/financialLockLedger.ts';
+import { matchesArrival, trackedEdits, progress, statusLabel, managementPermissions } from '../src/ui/arrivalPresentation.ts';
 import { language } from '../src/i18n/index.ts';
 import { currencyOrderInput } from '../src/domain/currencyOrder.ts';
 import test from 'node:test';
@@ -189,7 +191,9 @@ test('invalid management backups reject before replacement and transaction failu
   }
   await s.saveOrderInternalNote(id,1,1,'local');
   const before=await readBackupData(f.adapter);
-  await assert.rejects(replaceData(f.adapter,data,randomUUID(),randomUUID(),DATE,async()=>{throw Error('injected');}),/injected/);
+  const review = await reviewRestore(before,data,webFinancialDigest);
+  await assert.rejects(replaceData(f.adapter,data,randomUUID(),randomUUID(),DATE,async()=>{throw Error('injected');},
+    webFinancialDigest,{review,confirmed:true}),/injected/);
   assert.deepEqual(await readBackupData(f.adapter),before);
 });
 
@@ -276,4 +280,97 @@ test('[A2] UI uses strictest lifecycle and verified evidence even when payment h
   const denied={arrival:false,note:false,confirmCompleted:false};
   assert.deepEqual(managementPermissions(detail.order,snapshot.evidenceValid,true),denied);
   assert.deepEqual(managementPermissions({...detail.order,order_status:'cancelled',payment_status:'refunded'},true,true),denied);
+});
+
+test('[A3] arrival filters intersect search and lifecycle without changing counts',async t=>{
+  const f=await setup(t),s=f.store, history=await order(f);
+  const {shopId}=await enable(s);
+  const mixed=await order(f,{count:3}), full=await order(f);
+  const [a,b]=(await s.getOrderArrivals(mixed)).items;
+  await s.setItemArrivalStatus(target(mixed),a.id,1,'arrived');
+  await s.setItemArrivalStatus(target(mixed),b.id,1,'out_of_stock');
+  await s.markPendingArrived(target(full),(await s.getOrderArrivals(full)).items);
+  await s.changeStatus(full,1,'mark_paid','');
+  const summaries=await s.getArrivalSummaries();
+  const filter=(home,key)=>home.orders.filter(o=>matchesArrival(key,summaries.get(o.id))).map(o=>o.id);
+  const home=await s.getCurrencyHome('Buyer');
+  assert.deepEqual(filter(home,'all'),home.orders.map(o=>o.id));
+  for (const key of ['partial','pending','out_of_stock']) assert.deepEqual(filter(home,key),[mixed]);
+  assert.deepEqual(filter(home,'untracked'),[history]);
+  assert.deepEqual(filter(home,'arrived'),[full]);
+  assert.deepEqual(filter(await s.getCurrencyHome('Buyer','unpaid'),'arrived'),[]);
+  assert.deepEqual(filter(await s.getCurrencyHome((await s.getOrder(mixed)).order.order_number,'unpaid'),'pending'),[mixed]);
+  assert.deepEqual(filter(await s.getCurrencyHome('absent'),'partial'),[]);
+  assert.deepEqual(await s.getCurrencyHome('Buyer'),home);
+  await s.saveShopArrivalSettings(shopId,1,false);
+  assert.equal(await s.getArrivalSummaries(),null);
+});
+
+test('[A3] pending batch preserves arrived, out of stock, untracked, and all non-arrival tables',async t=>{
+  const f=await setup(t),s=f.store,{shopId}=await enable(s);
+  const id=await order(f,{count:4}),[a,b]=(await s.getOrderArrivals(id)).items;
+  await s.setItemArrivalStatus(target(id),a.id,1,'arrived');
+  await s.setItemArrivalStatus(target(id),b.id,1,'out_of_stock');
+  await s.saveShopArrivalSettings(shopId,1,false);
+  const input=toInput(await s.getOrder(id));
+  input.items.push({...input.items[0],id:'extra',quantity:'20'});
+  await s.updateOrder(id,1,input);
+  const {items}=await s.getOrderArrivals(id);
+  await assert.rejects(s.markPendingArrived(target(id,2,2),items),locked);
+  await s.saveShopArrivalSettings(shopId,2,true);
+  await assert.rejects(s.markPendingArrived(target(id,2),items),conflict);
+  await s.changeStatus(id,2,'mark_paid','');
+  await assert.rejects(s.markPendingArrived(target(id,2,3),items),conflict);
+  const before=await readBackupData(f.adapter);
+  const after=await s.markPendingArrived(target(id,3,3),items);
+  assert.deepEqual(after.items.map(i=>({...i})),items.map(i=>i.status==='pending'?{...i,status:'arrived',revision:i.revision+1}:{...i}));
+  assert.equal(after.arrived,3);
+  assert.equal(after.untracked,1);
+  const summary=(await s.getArrivalSummaries()).get(id);
+  for(const key of ['pending','arrived','untracked']) assert.equal(matchesArrival(key,summary),false);
+  assert.equal(matchesArrival('partial',summary),true);
+  const snapshot=await readBackupData(f.adapter);
+  assert.deepEqual({...snapshot,order_item_arrivals:before.order_item_arrivals},before);
+});
+
+test('[A3] batch rejects stale or foreign items and rolls back when the second write fails',async t=>{
+  const f=await setup(t),s=f.store;
+  await enable(s);
+  const id=await order(f,{count:3}),{items}=await s.getOrderArrivals(id);
+  await s.setItemArrivalStatus(target(id),items[2].id,1,'out_of_stock');
+  await s.setItemArrivalStatus(target(id),items[2].id,2,'pending');
+  const live=await s.getOrderArrivals(id);
+  for(const snapshot of [items,live.items.slice(1),[...live.items.slice(0,2),{...live.items[2],id:'foreign'}]])
+    await assert.rejects(s.markPendingArrived(target(id),snapshot),conflict);
+  f.db.exec(`CREATE TEMP TRIGGER batch_failure BEFORE UPDATE ON order_item_arrivals
+    WHEN (SELECT count(*) FROM order_item_arrivals WHERE status='arrived')=1
+    BEGIN SELECT RAISE(ABORT,'batch failure'); END`);
+  await assert.rejects(s.markPendingArrived(target(id),live.items),/batch failure/);
+  assert.deepEqual(await s.getOrderArrivals(id),live);
+});
+
+for(const shipping of ['pickup','sf_collect']) test('[A3] batch enforces completed, refunded and cancelled permissions '+shipping,async t=>{
+  const f=await setup(t),s=f.store;
+  await enable(s);
+  const id=await order(f,{shipping}),{items}=await s.getOrderArrivals(id);
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'fulfill','');
+  await assert.rejects(s.markPendingArrived(target(id,3),items),{code:'arrival_completed'});
+  await s.markPendingArrived({...target(id,3),confirmCompleted:true},items);
+  await s.setItemArrivalStatus({...target(id,3),confirmCompleted:true},items[0].id,2,'pending');
+  const current=await s.getOrderArrivals(id);
+  await s.changeStatus(id,3,'refund','full');
+  await assert.rejects(s.markPendingArrived({...target(id,4),confirmCompleted:true},current.items),locked);
+  const cancelled=await order(f), other=await s.getOrderArrivals(cancelled);  await s.changeStatus(cancelled,1,'cancel','');
+  await assert.rejects(s.markPendingArrived({...target(cancelled,2),confirmCompleted:true},other.items),locked);
+});
+
+test('[A3] batch refuses broken permanent payment evidence',async t=>{
+  const f=await setup(t),s=f.store;
+  await enable(s);
+  const id=await order(f), {items}=await s.getOrderArrivals(id);
+  await s.changeStatus(id,1,'mark_paid','');
+  f.db.exec('DROP TRIGGER financial_evidence_lock_update');
+  f.db.prepare('UPDATE financial_locks SET snapshot_hash=? WHERE order_id=?').run('a'.repeat(64),id);
+  await assert.rejects(s.markPendingArrived(target(id,2),items),locked);
 });

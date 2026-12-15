@@ -1,0 +1,76 @@
+import type { BackupData, Row } from './data.ts';
+import type { PaymentLinkSha256 } from '../domain/paymentLink.ts';
+import { failBackup } from './archive.ts';
+
+type Counts = Readonly<{ removed: number; replaced: number }>;
+export interface ManagementImpact {
+  readonly arrivals: Counts;
+  readonly notes: Counts;
+  readonly settings: Counts;
+  readonly total: number;
+}
+export interface RestoreReview {
+  readonly impact: ManagementImpact;
+  readonly localHash: string;
+  readonly backupHash: string;
+}
+
+function compare(local: Row[], incoming: Row[], identity: string[], field: string): Counts {
+  const key = (row: Row) => JSON.stringify(identity.map(column => row[column]));
+  const indexed = new Map(incoming.map(row => [key(row),row]));
+  let removed = 0, replaced = 0;
+  for (const row of local) {
+    const other = indexed.get(key(row));
+    if (!other) removed++;
+    else if (row[field] !== other[field] || row.revision !== other.revision || row.updated_at !== other.updated_at) replaced++;
+  }
+  return Object.freeze({ removed,replaced });
+}
+
+export function managementImpact(local: BackupData, incoming: BackupData): ManagementImpact {
+  const arrivals = compare(local.order_item_arrivals,incoming.order_item_arrivals,['shop_id','order_id','item_id'],'status');
+  const notes = compare(local.order_internal_notes,incoming.order_internal_notes,['shop_id','order_id'],'content');
+  const settings = compare(local.shop_arrival_settings,incoming.shop_arrival_settings,['shop_id'],'enabled');
+  const total = [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
+  return Object.freeze({ arrivals,notes,settings,total });
+}
+
+// Bind both complete validated snapshots, including unchanged records. Keep the
+// digest input bounded and private. Preserve row order, especially payment history.
+async function fingerprint(data: BackupData, digest: PaymentLinkSha256) {
+  const chunks: string[] = [];
+  let buffer = '';
+  for (const table of (Object.keys(data) as (keyof BackupData)[]).sort()) {
+    buffer += JSON.stringify(table)+'\n';
+    for (const row of data[table] ?? []) {
+      buffer += JSON.stringify(row,Object.keys(row).sort())+'\n';
+      if (buffer.length >= 256 * 1024) {
+        chunks.push(await digest(buffer));
+        buffer = '';
+      }
+    }
+  }
+  chunks.push(await digest(buffer));
+  return digest(JSON.stringify(chunks));
+}
+
+export async function reviewRestore(local: BackupData, incoming: BackupData, digest: PaymentLinkSha256): Promise<RestoreReview> {
+  const impact = managementImpact(local,incoming);
+  const localHash = await fingerprint(local,digest);
+  const backupHash = await fingerprint(incoming,digest);
+  if (![localHash,backupHash].every(hash=>/^[a-f0-9]{64}$/.test(hash))) return staleRestore();
+  return Object.freeze({impact,localHash,backupHash});
+}
+
+export const staleRestore = (): never => failBackup('本機資料或備份已變更，請重新選擇備份並確認還原。');
+
+export async function verifyRestore(local: BackupData, incoming: BackupData, digest: PaymentLinkSha256,
+  approval?: { review: RestoreReview; confirmed: boolean }) {
+  if (approval) {
+    const live = await reviewRestore(local,incoming,digest);
+    if (live.localHash !== approval.review.localHash || live.backupHash !== approval.review.backupHash ||
+        JSON.stringify(live.impact) !== JSON.stringify(approval.review.impact)) staleRestore();
+    if (!live.impact.total || approval.confirmed === true) return;
+  } else if (managementImpact(local,incoming).total === 0) return;
+  failBackup('請先確認將刪除或覆寫的到貨紀錄、內部備註及追蹤設定。');
+}

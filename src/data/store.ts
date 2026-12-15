@@ -8,7 +8,7 @@ import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
 import { CNY_MIGRATION } from './cnyMigration.ts';
 import { FINANCIAL_LOCK_MIGRATION } from './financialLockMigration.ts';
 import { arrivalItems, arrivalStatuses, conflict, hasManagement, initializeItems, insertLine, reconcileItems, settings, validInternalNote } from './orderManagement.ts';
-import type { ArrivalStatus, ArrivalTarget, ArrivalSummary, EditConfirmation } from './orderManagement.ts';
+import type { ArrivalItem, ArrivalStatus, ArrivalTarget, ArrivalSummary, EditConfirmation } from './orderManagement.ts';
 import { assertOrderEvidence, recordFinancialEvidence } from './financialLockLedger.ts';
 import { normalizeProduct, normalizeCurrencyProduct, appendCurrencyCatalogProduct } from '../domain/catalog.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
@@ -76,6 +76,11 @@ export class OrderStore {
     const result = this.tail.then(work);
     this.tail = result.catch(() => undefined);
     return result;
+  }
+  // Preview is a queued read. It must not invalidate payment confirmations
+  // or notify listeners when the user only inspects or cancels a backup.
+  readRestoreSnapshot<T>(read: (db: Pick<DatabasePort,'first'|'all'|'sha256'>) => Promise<T>) {
+    return this.enqueue(() => read(this.db));
   }
   // Stop new work synchronously, then drain ALL prior reads/writes. The
   // callback owns this connection until it finishes; no nested store calls.
@@ -901,6 +906,27 @@ export class OrderStore {
     return this.manage(async () => {
       const order = await this.arrivalOrder(captured);
       await initializeItems(this.db,order.id,order.shop_id,this.now());
+      return arrivalItems(this.db,order);
+    });
+  }
+  async markPendingArrived(target: ArrivalTarget, expected: readonly ArrivalItem[]) {
+    const captured = {...target};
+    const snapshot = expected.map(item => ({...item}));
+    return this.manage(async () => {
+      const order = await this.arrivalOrder(captured);
+      const live = await arrivalItems(this.db,order);
+      if (!live.pending || live.items.length !== snapshot.length || live.items.some((item,index) => {
+        const previous = snapshot[index];
+        return !previous || previous.id !== item.id || previous.status !== item.status || previous.revision !== item.revision;
+      })) conflict();
+      const now = this.now();
+      for (const item of live.items) {
+        if (item.status !== 'pending') continue;
+        const result = await this.db.run(`UPDATE order_item_arrivals SET status='arrived',revision=revision+1,updated_at=?
+          WHERE order_id=? AND shop_id=? AND item_id=? AND revision=? AND status='pending'`,
+          [now,order.id,order.shop_id,item.id,item.revision]);
+        if (result.changes !== 1) conflict();
+      }
       return arrivalItems(this.db,order);
     });
   }

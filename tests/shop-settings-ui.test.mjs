@@ -15,7 +15,7 @@ const translations = (preference, system = preference) => i18n.language.initiali
   getItem: async () => preference, setItem: async () => {},
 }, [system]);
 const modules = new Map();
-function ui({ store, pro, changes, alerts = [], orderId } = {}) {
+function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
   const paths = [], opened = [];
   const router = { push: path => paths.push(path), replace: path => paths.splice(-1, 1, path) };
   let hooks;
@@ -23,6 +23,7 @@ function ui({ store, pro, changes, alerts = [], orderId } = {}) {
   const platform = {
     react: {
       ...React,
+      useMemo: compute => compute(),
       useEffect: (...args) => hooks.effect(...args),
       useRef: current => hooks.value(() => ({ current })),
       useState: initial => {
@@ -30,10 +31,11 @@ function ui({ store, pro, changes, alerts = [], orderId } = {}) {
         return [slot.current, value => { slot.current = typeof value === 'function' ? value(slot.current) : value; }];
       },
     },
-    'react-native': { ...native, Alert: { alert: (...args) => alerts.push(args) }, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
+    'react-native': { ...native, FlatList:'FlatList', ActivityIndicator:'ActivityIndicator',
+      ActionSheetIOS:{showActionSheetWithOptions:(...args)=>alerts.push(args)}, Alert: { alert: (...args) => alerts.push(args) }, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
       useWindowDimensions: () => ({ fontScale: 2 }), Linking: { openURL: async url => { opened.push(url); } } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ bottom: 34 }) },
-    'expo-router': { useLocalSearchParams: () => ({id:orderId}), useRouter: () => router, Stack: { Screen: 'StackScreen' }, Tabs: { Screen: 'TabScreen' } },
+    'expo-router': { usePreventRemove:()=>{}, useLocalSearchParams: () => ({id:orderId}), useRouter: () => router, Stack: { Screen: 'StackScreen' }, Tabs: { Screen: 'TabScreen' } },
     'expo-status-bar': { StatusBar: 'StatusBar' },
     'expo-constants': { expoConfig: { extra: { legal: require('../config/release.json') } } },
     '@expo/vector-icons/Ionicons': 'Ionicons',
@@ -47,7 +49,8 @@ function ui({ store, pro, changes, alerts = [], orderId } = {}) {
       if (Object.hasOwn(platform, name)) return platform[name];
       if (name.endsWith('/i18n')) return i18n;
       if (name.endsWith('/i18n/react')) return { useLanguage: () => i18n.language, LanguageProvider: 'LanguageProvider' };
-      if (name.endsWith('/AppProvider')) return { useApp: () => ({ store, version: changes?.version }), AppProvider: 'AppProvider' };
+      if (name.endsWith('/backupNative')) return backup;
+      if (name.endsWith('/AppProvider')) return { useApp: () => ({ store, restoreData:backup?.restoreData, version: changes?.version }), AppProvider: 'AppProvider' };
       if (name.endsWith('/usePro')) return { usePro: () => pro };
       if (name.endsWith('/proNative')) return { proEntitlements: changes?.entitlements };
       if (name.endsWith('/OrderManagement')) return load('src/ui/OrderManagement.tsx');
@@ -402,4 +405,93 @@ test('[A2 FIX2] detail header centers title, routes Edit and removes the action 
   await refresh();
   assert.equal(options().headerRight(),null);
   await i18n.language.select('zh-HK');
+});
+
+test('[A3] completed order batch confirms pending count before writing and hides when done',async t=>{
+  const f=await fixture(), alerts=[], changes={version:0}, s=f.store;
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  await s.saveShopArrivalSettings('synthetic-shop',0,true);
+  const id=await order(f,{count:3});
+  await s.setItemArrivalStatus({orderId:id,orderRevision:1,settingsRevision:1},(await s.getOrder(id)).items[0].id,1,'out_of_stock');
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'fulfill','');
+  const screen=ui({store:s,alerts,changes}),detail=await s.getOrder(id);
+  const {useArrivalControls,ArrivalProgress}=screen.load('src/ui/OrderManagement.tsx');
+  const render=screen.mount(()=>useArrivalControls(id,detail.order));
+  async function button(){
+    changes.version++; render(); await s.getShopArrivalSettings(); await settle();
+    return title(ArrivalProgress(find(render().header,n=>n.type===ArrivalProgress).props),'批量到貨');
+  }
+  (await button()).props.onPress();
+  const [heading,message,actions]=alerts.pop();
+  assert.equal(heading,'更正到貨紀錄？');
+  assert.match(message,/2 項未到貨/);
+  assert.equal((await s.getOrderArrivals(id)).pending,2);
+  actions.find(a=>a.text==='確認更正').onPress();
+  await settle();
+  assert.equal(await button(),undefined);
+  assert.equal((await s.getOrderArrivals(id)).arrived,2);
+});
+
+test('[A3] list menu combines filters, provides empty state and clears selection when tracking turns off',async t=>{
+  const f=await fixture(), alerts=[], changes={version:0}, s=f.store;
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  await order(f);
+  await s.saveShopArrivalSettings('synthetic-shop',0,true);
+  const id=await order(f);
+  const screen=ui({store:s,alerts,changes,pro:{hasPro:false}});
+  const render=screen.mount(screen.load('app/(tabs)/index.tsx').default);
+  const list=()=>find(render(),n=>n.type==='FlatList').props;
+  async function refresh(){
+    changes.version++; render(); await s.getShopArrivalSettings(); await settle();
+    return list();
+  }
+  const button=()=>find(list().ListHeaderComponent,n=>n.props.accessibilityLabel==='到貨篩選');
+  assert.equal((await refresh()).data.length,2);
+  button().props.onPress();
+  const [menu,select]=alerts.pop();
+  assert.deepEqual([...menu.options],['全部到貨狀態','有未到貨商品','部分到貨','全部到貨','有斷貨商品','未追蹤','取消']);
+  select(3);
+  assert.equal(list().data.length,0);
+  assert.match(content(list().ListEmptyComponent),/沒有符合的訂單/);
+  button().props.onPress(); alerts.pop()[1](1);
+  assert.deepEqual(list().data.map(o=>o.id),[id]);
+  await s.saveShopArrivalSettings('synthetic-shop',1,false);
+  assert.equal((await refresh()).data.length,2);
+  assert.equal(button(),undefined);
+  await s.saveShopArrivalSettings('synthetic-shop',2,true);
+  assert.equal((await refresh()).data.length,2);
+  assert.equal(button().props.accessibilityState.selected,false);
+});
+
+test('[A3] restore UI shows counts in both languages and only confirms the selected preview',async()=>{
+  const alerts=[],calls=[],released=[];
+  const impact={arrivals:{removed:3,replaced:2},notes:{removed:1,replaced:0},settings:{removed:0,replaced:1},total:7};
+  const preview={impact,token:'one'};
+  const screen=ui({alerts,backup:{
+    backupLastCreated:async()=>null,chooseBackup:async()=>preview,
+    releaseBackup:async p=>{if(p) released.push(p);},restoreData:(...args)=>calls.push(args),
+  }});
+  await translations('zh-HK');
+  const render=screen.mount(screen.load('app/shop/backup.tsx').default);
+  title(render(),'從備份還原').props.onPress(); await settle();
+  assert.match(content(render()),/到貨紀錄：刪除 3，覆寫 2/);
+  title(render(),'檢查並確認還原').props.onPress();
+  const [,warning,actions]=alerts.pop();
+  assert.match(warning,/內部備註：刪除 1，覆寫 0/);
+  assert.match(warning,/追蹤設定：刪除 0，覆寫 1/);
+  assert.ok(actions.some(a=>a.style==='cancel'));
+  title(render(),'取消還原').props.onPress();
+  actions.find(a=>a.style==='destructive').onPress();
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(released,[preview]);
+  title(render(),'從備份還原').props.onPress(); await settle();
+  await translations('en');
+  assert.match(content(render()),/Arrival records: delete 3, overwrite 2/);
+  await translations('zh-HK');
+  title(render(),'檢查並確認還原').props.onPress();
+  alerts.pop()[2].find(a=>a.style==='destructive').onPress();
+  assert.deepEqual(calls,[[preview,true]]);
 });

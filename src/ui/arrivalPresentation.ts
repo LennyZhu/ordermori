@@ -41,3 +41,32 @@ export function trackedEdits(original: OrderItem[], arrivals: ArrivalItem[], set
   }
   return {settingsRevision,resets,deletions};
 }
+
+export const arrivalFilters = ['all','pending','partial','arrived','out_of_stock','untracked'] as const;
+export type ArrivalFilter = typeof arrivalFilters[number];
+
+export function arrivalFilterLabel(filter: ArrivalFilter) {
+  switch (filter) {
+    case 'all': return tr('全部到貨狀態');
+    case 'pending': return tr('有未到貨商品');
+    case 'partial': return tr('部分到貨');
+    case 'arrived': return tr('全部到貨');
+    case 'out_of_stock': return tr('有斷貨商品');
+    case 'untracked': return tr('未追蹤');
+  }
+}
+
+// The list already has a single per-shop GROUP BY result. Apply it after
+// search and order filters without changing dashboard counts or list order.
+export function matchesArrival(filter: ArrivalFilter, summary?: ArrivalSummary) {
+  if (filter === 'all') return true;
+  if (!summary || !summary.total) return false;
+  const {total,arrived,out_of_stock,untracked} = summary;
+  switch (filter) {
+    case 'pending': return total > arrived + out_of_stock + untracked;
+    case 'partial': return arrived > 0 && arrived < total;
+    case 'arrived': return arrived === total;
+    case 'out_of_stock': return out_of_stock > 0;
+    case 'untracked': return untracked === total;
+  }
+}

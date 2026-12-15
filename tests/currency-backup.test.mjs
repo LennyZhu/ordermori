@@ -237,14 +237,14 @@ test('[B3C production JS with Expo mocks] native PNG save, actual ZIP build/choo
     const invalidArchive = join(f.dir, 'invalid.ordermori.zip');
     writeFileSync(invalidArchive, Buffer.from('invalid ZIP'));
     existing.choose(invalidArchive);
-    await assert.rejects(existing.backup.chooseBackup(), { code: 'backup' });
+    await assert.rejects(existing.backup.chooseBackup(target.store), { code: 'backup' });
     assertUntouched();
     existing.choose(archive);
     existing.failAt('migration');
-    await assert.rejects(existing.backup.chooseBackup(), { code: 'backup' });
+    await assert.rejects(existing.backup.chooseBackup(target.store), { code: 'backup' });
     assertUntouched();
     existing.failAt(undefined);
-    const preview = await existing.backup.chooseBackup();
+    const preview = await existing.backup.chooseBackup(target.store);
     existing.failAt('restore media write');
     await assert.rejects(existing.backup.restoreBackup(target.store, preview), { code: 'backup' });
     assertUntouched();

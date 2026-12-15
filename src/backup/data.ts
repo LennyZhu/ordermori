@@ -1,3 +1,5 @@
+import { verifyRestore } from './restoreReview.ts';
+import type { RestoreReview } from './restoreReview.ts';
 import { arrivalStatuses, validInternalNote } from '../data/orderManagement.ts';
 import { ARRIVAL_MIGRATION } from '../data/arrivalMigration.ts';
 import { currencyContext, assertPaymentCurrency, captureCurrencyDraft, evaluateCurrencyOrder, supportedCurrency } from '../domain/currencyOrder.ts';
@@ -130,7 +132,7 @@ const hasFinancialLedger = (data: BackupData): data is BackupData & FinancialLed
 const financialDigest = (db: Pick<DatabasePort, 'sha256'>, sha256: PaymentLinkSha256) =>
   db.sha256 ?? (sha256 === unavailablePaymentLinkRuntime.sha256 ? webFinancialDigest : sha256);
 
-export async function readBackupData(db: DatabasePort, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256): Promise<BackupData> {
+export async function readBackupData(db: Pick<DatabasePort,'first'|'all'|'sha256'>, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256): Promise<BackupData> {
   const integrity = await db.all<Record<string, string>>('PRAGMA integrity_check');
   if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok' || (await db.all('PRAGMA foreign_key_check')).length) failBackup('備份 SQLite 完整性或關聯校驗失敗。');
   const data = {} as BackupData; let rows = 0;
@@ -328,7 +330,7 @@ export async function migrateInspected(db: DatabasePort) {
 // Only trusted triggers from the ACTIVE app schema are temporarily removed,
 // inside the same transaction. This allows insertion of already-paid history.
 // Rollback restores both schema and old data, including counter/lock triggers.
-export async function replaceData(db: DatabasePort, imported: BackupData, generation: string, id: string, now: string, afterRows?: () => Promise<void>, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256) {
+export async function replaceData(db: DatabasePort, imported: BackupData, generation: string, id: string, now: string, afterRows?: () => Promise<void>, sha256: PaymentLinkSha256 = unavailablePaymentLinkRuntime.sha256, approval?: { review: RestoreReview; confirmed: boolean }) {
   if (!/^[a-f0-9-]{36}$/.test(generation)) failBackup('還原暫存目錄無效。');
   // Capture the candidate before awaiting crypto; caller mutation cannot change
   // an already-checked import between validation and replacement.
@@ -349,6 +351,8 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
       await validateFinancialLedger({ ...imported, ...merged }, ledgerDigest, financialConflict);
       append = additions;
     }
+    // Financial conflicts always take precedence over a stale or missing confirmation.
+    await verifyRestore(current,imported,ledgerDigest,approval);
     const count = Math.max(Number(local.created_count), Number(incoming.created_count));
     const seq = Math.max(Number(local.order_number_seq), Number(incoming.order_number_seq));
     const receipt: Row = { id, source_profile_id: incoming.profile_id, local_count: local.created_count, backup_count: incoming.created_count, retained_count: count, number_seq: seq, restored_at: now };

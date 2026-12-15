@@ -1,9 +1,10 @@
-import { progress } from '../../src/ui/arrivalPresentation';
+import type { ArrivalFilter } from '../../src/ui/arrivalPresentation';
+import { arrivalFilterLabel, arrivalFilters, matchesArrival, progress } from '../../src/ui/arrivalPresentation';
 import type { ArrivalSummary } from '../../src/data/orderManagement';
 import { t, tr, trMessage } from "../../src/i18n";
 import { useLanguage } from "../../src/i18n/react";
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { ActionSheetIOS, ActivityIndicator, Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -31,6 +32,7 @@ export default function OrdersScreen() {
   const [filter, setFilter] = useState<Filter>('all');
   const [data, setData] = useState<CurrencyHomeData | null>(null);
   const [summaries, setSummaries] = useState<Map<string,ArrivalSummary> | null>(null);
+  const [arrivalFilter,setArrivalFilter] = useState<ArrivalFilter>('all');
   const [summaryError,setSummaryError] = useState('');
   const [resumeDraft, setResumeDraft] = useState(false);
   const [error, setError] = useState('');
@@ -38,7 +40,7 @@ export default function OrdersScreen() {
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
-    store.getArrivalSummaries().then(rows => { if (active) { setSummaries(rows); setSummaryError(''); } })
+    store.getArrivalSummaries().then(rows => { if (active) { setSummaries(rows); if (!rows) setArrivalFilter('all'); setSummaryError(''); } })
       .catch((cause: unknown) => { if (active) { setSummaries(null); setSummaryError(errorMessage(cause)); } });
     return () => { active = false; };
   }, [store,version,retry]);
@@ -51,6 +53,18 @@ export default function OrdersScreen() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [store, version, search, filter, retry]);
+  const visibleOrders = useMemo(() => {
+    const orders = data?.orders ?? [];
+    return summaries && arrivalFilter !== 'all'
+      ? orders.filter(order => matchesArrival(arrivalFilter,summaries.get(order.id))) : orders;
+  },[data,summaries,arrivalFilter]);
+  const filtering = !!search || filter !== 'all' || (!!summaries && arrivalFilter !== 'all');
+  function chooseArrivalFilter() {
+    ActionSheetIOS.showActionSheetWithOptions({
+      title:tr('到貨篩選'), options:[...arrivalFilters.map(arrivalFilterLabel),tr('取消')],
+      cancelButtonIndex:arrivalFilters.length,
+    },index=>{ if (arrivalFilters[index]) setArrivalFilter(arrivalFilters[index]); });
+  }
   const create = () => {
     if (!data) return;
     if (!data.quota.canCreate) {
@@ -66,7 +80,7 @@ export default function OrdersScreen() {
     router.push('/order/new');
   };
   return <SafeAreaView edges={['top', 'left', 'right']} style={s.page}>
-    <FlatList data={data?.orders ?? []} keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled"
+    <FlatList data={visibleOrders} keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled"
       contentContainerStyle={[e.content, { flexGrow: 1, gap: 0 }]}
       ListHeaderComponent={<View style={{ gap: 16, marginBottom: 10 }}>
         <View style={[h.header, expandedHeader && h.expandedHeader]}>
@@ -92,13 +106,23 @@ export default function OrdersScreen() {
         <CompactField accessibilityLabel={t('search')} placeholder={t('search')} value={search} onChangeText={setSearch}
           autoCapitalize="none" autoCorrect={false} returnKeyType="search" leading={<Ionicons name="search-outline" size={18} color={color.muted} />}
           trailing={search ? <Pressable accessibilityRole="button" accessibilityLabel={tr("清除搜尋")} onPress={() => setSearch('')} style={e.iconButton}><Ionicons name="close-circle" size={18} color={color.muted} /></Pressable> : undefined} />
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-          style={h.filters} contentContainerStyle={h.filterContent}>
-          {filters.map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: filter === value }} onPress={() => setFilter(value)}
-            style={({ pressed }) => [h.filter, filter === value && { backgroundColor: color.ink }, pressed && e.pressed]}>
-            <Text style={[e.actionText, { color: filter === value ? color.surface : color.muted }]}>{t(value)}</Text>
-          </Pressable>)}
-        </ScrollView>
+        <View style={[e.row,{gap:4}]}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+            style={[h.filters,{flex:1}]} contentContainerStyle={h.filterContent}>
+            {filters.map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: filter === value }} onPress={() => setFilter(value)}
+              style={({ pressed }) => [h.filter, filter === value && { backgroundColor: color.ink }, pressed && e.pressed]}>
+              <Text style={[e.actionText, { color: filter === value ? color.surface : color.muted }]}>{t(value)}</Text>
+            </Pressable>)}
+          </ScrollView>
+          {summaries && <Pressable accessibilityRole="button" accessibilityLabel={tr('到貨篩選')}
+            accessibilityValue={{text:arrivalFilterLabel(arrivalFilter)}} accessibilityState={{selected:arrivalFilter!=='all'}}
+            onPress={chooseArrivalFilter} style={({pressed})=>[h.arrivalFilter,arrivalFilter!=='all' && {backgroundColor:color.ink},pressed && e.pressed]}>
+            <Ionicons name="options-outline" size={16} color={arrivalFilter==='all'?color.ink:color.surface} />
+            <Text style={[e.actionText,{flexShrink:1},arrivalFilter!=='all' && {color:color.surface}]}>
+              {arrivalFilter==='all' ? tr('到貨') : arrivalFilterLabel(arrivalFilter)}
+            </Text>
+          </Pressable>}
+        </View>
         {data && resumeDraft && <Pressable accessibilityRole="button" onPress={() => router.push('/order/new')} style={({ pressed }) => [h.draft, pressed && e.pressed]}>
           <Ionicons name="document-text-outline" size={19} color={color.ink} /><View style={{ flex: 1 }}><Text style={e.fieldLabel}>{tr`繼續未完成的訂單`}</Text><Text style={e.caption}>{tr`已暫存 · 不佔 Free 額度`}</Text></View><Ionicons name="chevron-forward" size={15} color={color.muted} />
         </Pressable>}
@@ -113,7 +137,7 @@ export default function OrdersScreen() {
         onPress={() => router.push({ pathname: '/order/[id]', params: { id: item.id } })}
         style={({ pressed }) => [h.orderRow, { opacity: pressed ? 0.6 : 1,
           borderTopLeftRadius: index === 0 ? 14 : 0, borderTopRightRadius: index === 0 ? 14 : 0,
-          borderBottomLeftRadius: index === (data?.orders.length ?? 0) - 1 ? 14 : 0, borderBottomRightRadius: index === (data?.orders.length ?? 0) - 1 ? 14 : 0 }]}>
+          borderBottomLeftRadius: index === visibleOrders.length - 1 ? 14 : 0, borderBottomRightRadius: index === visibleOrders.length - 1 ? 14 : 0 }]}>
         <View style={[e.row, { alignItems: 'flex-start' }]}><Text style={[e.body, { flex: 1, minWidth: 0, fontWeight: '500' }]}>{item.buyer_identifier}</Text>
           <Text style={[e.numeric, { fontSize: 16, fontWeight: '600', maxWidth: '50%' }]}>{orderMoney(item.total_cents,item.currency)}</Text></View>
         <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}</Text><OrderStates order={item} />
@@ -123,10 +147,10 @@ export default function OrdersScreen() {
       </Pressable>}
       ItemSeparatorComponent={() => <View style={{ backgroundColor: color.surface, paddingHorizontal: 14 }}><View style={e.divider} /></View>}
       ListEmptyComponent={loading ? <View style={h.empty}><ActivityIndicator color={color.ink} /><Text style={e.caption}>{tr`正在讀取訂單…`}</Text></View> : error ? <View /> : <View style={h.empty}>
-        <View style={h.emptySymbol} accessibilityElementsHidden><Ionicons name={search || filter !== 'all' ? 'search-outline' : 'receipt-outline'} size={30} color={color.muted} /></View>
-        <Text accessibilityRole="header" style={e.sectionTitle}>{search || filter !== 'all' ? tr("沒有符合的訂單") : tr("從第一張訂單開始")}</Text>
-        <Text style={h.emptyBody}>{search || filter !== 'all' ? tr("試試其他買家、編號或篩選條件。") : tr("把買家與商品整理成訂單，\n在這裡輕鬆跟進收款與交付。")}</Text>
-        {search || filter !== 'all' ? <TextAction title={tr("清除搜尋及篩選")} icon="refresh-outline" onPress={() => { setSearch(''); setFilter('all'); }} /> :
+        <View style={h.emptySymbol} accessibilityElementsHidden><Ionicons name={filtering ? 'search-outline' : 'receipt-outline'} size={30} color={color.muted} /></View>
+        <Text accessibilityRole="header" style={e.sectionTitle}>{filtering ? tr("沒有符合的訂單") : tr("從第一張訂單開始")}</Text>
+        <Text style={h.emptyBody}>{filtering ? tr("試試其他買家、編號或篩選條件。") : tr("把買家與商品整理成訂單，\n在這裡輕鬆跟進收款與交付。")}</Text>
+        {filtering ? <TextAction title={tr("清除搜尋及篩選")} icon="refresh-outline" onPress={() => { setSearch(''); setFilter('all'); setArrivalFilter('all'); }} /> :
           <Text style={e.caption}>{tr`點按右上方「新增訂單」開始。`}</Text>}
       </View>}
     />
@@ -143,7 +167,8 @@ const h = StyleSheet.create({
   metric: { flex: 1, minWidth: 0, minHeight: 72, padding: 14, borderRadius: 12, backgroundColor: color.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   expandedMetric: { flexDirection: 'column', alignItems: 'flex-start' },
   metricValue: { fontSize: 25, lineHeight: 33, fontWeight: '600', color: color.ink, fontVariant: ['tabular-nums'], flexShrink: 1 },
-  filters: { flexGrow: 0 },
+  arrivalFilter: {flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,minHeight:44,maxWidth:'48%',paddingHorizontal:10,paddingVertical:6,borderRadius:10,backgroundColor:color.surface},
+  filters: { minWidth:0 },
   filterContent: { gap: 4, paddingRight: 20 },
   filter: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 9, justifyContent: 'center' },
   draft: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, minHeight: 60, borderWidth: 1, borderColor: color.line, borderRadius: 12, backgroundColor: color.surface },

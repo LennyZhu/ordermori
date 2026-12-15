@@ -1,3 +1,5 @@
+import { reviewRestore, staleRestore } from '../backup/restoreReview';
+import type { ManagementImpact, RestoreReview } from '../backup/restoreReview';
 import { tr } from '../i18n/index';
 import { Image, Platform } from 'react-native';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
@@ -23,8 +25,8 @@ const schemaLog = (stage: 'export-snapshot' | 'archive-inspect', report: SchemaD
   if (typeof __DEV__ !== 'undefined' && __DEV__) console.warn('[OrderMori Backup Schema]', { stage, ...report });
 };
 
-export interface BackupPreview { token: string; createdAt: string; summary: BackupSummary; bytes: number }
-interface Candidate { archiveHash?: string; presented?: boolean; dir: Directory; manifest: Manifest; preview: BackupPreview }
+export interface BackupPreview { readonly impact?: ManagementImpact; token: string; createdAt: string; summary: BackupSummary; bytes: number }
+interface Candidate { review?: RestoreReview; archiveHash?: string; presented?: boolean; dir: Directory; manifest: Manifest; preview: BackupPreview }
 const candidates = new Map<string, Candidate>();
 const workRoot = () => new Directory(Paths.cache, 'ordermori-backup-work');
 const unsupported = () => failBackup('目前只支援 iOS 本機備份與還原。');
@@ -49,12 +51,15 @@ async function checkMedia(base: Directory, refs: MediaRef[]) {
     dimensions: path => Image.getSize(new File(base,path).uri),
   }, paymentLinkRuntime.sha256);
 }
-async function loadData(dir: Directory, manifest?: Manifest): Promise<BackupData> {
+async function loadData(dir: Directory, manifest?: Manifest, restoring = false): Promise<BackupData> {
   const raw = new File(dir, 'data.sqlite');
   if (!raw.exists || raw.size < 100 || raw.size > LIMITS.database || strFromU8(await sourceOf(raw).read(0,16)) !== 'SQLite format 3\0') failBackup('備份資料庫檔案無效。');
   if (manifest) {
     const record = manifest.files.find(f => f.path === 'data.sqlite');
-    if (!record || raw.size !== record.size || await raw.digest('SHA-256') !== record.sha256) failBackup('備份資料庫 SHA-256 不符。');
+    if (!record || raw.size !== record.size || await raw.digest('SHA-256') !== record.sha256) {
+      if (restoring) return staleRestore();
+      failBackup('備份資料庫 SHA-256 不符。');
+    }
   }
   // Never migrate the original imported snapshot; all migrations run on a copy.
   const copyDir = new Directory(dir, randomUUID()); await copyDir.create();
@@ -72,7 +77,7 @@ async function loadData(dir: Directory, manifest?: Manifest): Promise<BackupData
     await checkMedia(new Directory(dir, 'media'), refs); return data;
   } finally { await database.closeAsync(); await copyDir.delete(); }
 }
-async function unpack(file: File, dir: Directory): Promise<Candidate> {
+async function unpack(file: File, dir: Directory, store?: OrderStore): Promise<Candidate> {
   const source = sourceOf(file), entries = await inspectArchive(source);
   diskSpace(entries.reduce((n,e) => n + e.size, 0) * 2);
   const chunks: Uint8Array[] = [];
@@ -88,7 +93,13 @@ async function unpack(file: File, dir: Directory): Promise<Candidate> {
     if (target.size !== expected.size || await target.digest('SHA-256') !== expected.sha256) failBackup('備份 SHA-256 校驗失敗。');
   }
   const data = await loadData(dir, manifest);
-  return { dir, manifest, preview: { token: randomUUID(), createdAt: manifest.createdAt, summary: await validateDataAsync(data, paymentLinkRuntime.sha256), bytes: file.size } };
+  const summary = await validateDataAsync(data,paymentLinkRuntime.sha256);
+  const review = store && await store.readRestoreSnapshot(async db => {
+    const local = await readBackupData(db,paymentLinkRuntime.sha256);
+    return reviewRestore(local,data,paymentLinkRuntime.sha256);
+  });
+  const preview = Object.freeze({ token:randomUUID(), createdAt:manifest.createdAt, summary, bytes:file.size, impact:review?.impact });
+  return { dir,manifest,preview,review };
 }
 export async function createBackup(store: OrderStore): Promise<BackupPreview> {
   if (Platform.OS !== 'ios') unsupported();
@@ -127,7 +138,7 @@ export async function createBackup(store: OrderStore): Promise<BackupPreview> {
     return result;
   } catch (error) { if (dir.exists) await dir.delete(); throw readable(error); }
 }
-export async function chooseBackup(): Promise<BackupPreview | null> {
+export async function chooseBackup(store: OrderStore): Promise<BackupPreview | null> {
   if (Platform.OS !== 'ios') unsupported();
   let dir: Directory | undefined;
   try {
@@ -144,7 +155,10 @@ export async function chooseBackup(): Promise<BackupPreview | null> {
     if (input.uri.startsWith(new Directory(Paths.cache,'DocumentPicker').uri + '/')) {
       try { input.delete(); } catch { /* The system cache copy may remain until iOS reclaims it. */ }
     }
-    const candidate = await unpack(archive,dir); candidates.set(candidate.preview.token,candidate); return candidate.preview;
+    const archiveHash = await archive.digest('SHA-256');
+    const candidate = await unpack(archive,dir,store);
+    candidates.set(candidate.preview.token,{...candidate,archiveHash});
+    return candidate.preview;
   } catch (error) { if (dir?.exists) await dir.delete(); throw readable(error); }
 }
 export async function exportBackup(preview: BackupPreview) {
@@ -158,20 +172,25 @@ export async function exportBackup(preview: BackupPreview) {
   await sharing.shareAsync(file.uri,{ ...BACKUP_SHARE_OPTIONS, dialogTitle: tr(BACKUP_SHARE_OPTIONS.dialogTitle) });
   return '系統面板已關閉。請確認你已選擇「儲存到檔案」並完成儲存；App 無法確認外部儲存結果。';
 }
-export async function restoreBackup(store: OrderStore, preview: BackupPreview) {
+export async function restoreBackup(store: OrderStore, preview: BackupPreview, confirmedManagement = false) {
   const candidate = candidates.get(preview.token) ?? failBackup('備份預覽已失效，請重新選擇。');
+  const review = candidate.review;
+  if (!review || candidate.preview !== preview) return staleRestore();
   const generation = randomUUID(), target = new Directory(Paths.document,'ordermori','restored',generation);
   // Target is never deleted here, including ambiguous COMMIT errors. Old media
   // remains untouched. A committed DB is the sole authoritative root pointer.
   try {
     await store.maintenance(async db => {
-      const data = await loadData(candidate.dir,candidate.manifest);
+      const archive = new File(candidate.dir,'input.ordermori');
+      if (!archive.exists || await archive.digest('SHA-256') !== candidate.archiveHash) return staleRestore();
+      const data = await loadData(candidate.dir,candidate.manifest,true);
       const refs = mediaReferences(data);
       diskSpace(refs.reduce((n,r) => n+r.size,0) + 2*LIMITS.database);
       await target.create({intermediates:true});
       for (const ref of refs) await copyBytes(sourceOf(new File(candidate.dir,'media',ref.path)),new File(target,ref.path));
       await checkMedia(target,refs);
-      await replaceData(db,data,generation,randomUUID(),new Date().toISOString(),undefined,paymentLinkRuntime.sha256);
+      await replaceData(db,data,generation,randomUUID(),new Date().toISOString(),undefined,paymentLinkRuntime.sha256,
+        {review,confirmed:confirmedManagement});
       store.retire();
     });
   } catch (error) { throw readable(error); }
