@@ -8,7 +8,7 @@ import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
 import { CNY_MIGRATION } from './cnyMigration.ts';
 import { FINANCIAL_LOCK_MIGRATION } from './financialLockMigration.ts';
 import { arrivalItems, arrivalStatuses, conflict, hasManagement, initializeItems, insertLine, reconcileItems, settings, validInternalNote } from './orderManagement.ts';
-import type { ArrivalStatus, ArrivalTarget, EditConfirmation } from './orderManagement.ts';
+import type { ArrivalStatus, ArrivalTarget, ArrivalSummary, EditConfirmation } from './orderManagement.ts';
 import { assertOrderEvidence, recordFinancialEvidence } from './financialLockLedger.ts';
 import { normalizeProduct, normalizeCurrencyProduct, appendCurrencyCatalogProduct } from '../domain/catalog.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
@@ -852,10 +852,30 @@ export class OrderStore {
       return settings(this.db,shopId);
     });
   }
+  async getArrivalSummaries() {
+    return this.enqueue(async () => {
+      const shopId = (await this.state()).active_shop_id;
+      if (!(await settings(this.db,shopId)).enabled) return null;
+      const rows = await this.db.all<ArrivalSummary & { order_id:string }>(`
+        SELECT i.order_id,count(*) AS total,count(*)-count(a.item_id) AS untracked,
+          count(CASE WHEN a.status='arrived' THEN 1 END) AS arrived,
+          count(CASE WHEN a.status='out_of_stock' THEN 1 END) AS out_of_stock
+        FROM order_items i LEFT JOIN order_item_arrivals a
+          ON a.item_id=i.id AND a.order_id=i.order_id AND a.shop_id=i.shop_id
+        WHERE i.shop_id=? GROUP BY i.order_id`, [shopId]);
+      return new Map(rows.map(row => [row.order_id,row]));
+    });
+  }
   async getOrderArrivals(id: string) {
     return this.enqueue(() => this.atomic(async () => {
       const order = await this.ownedOrder(id);
-      return { orderId:id, orderRevision:order.revision, settings:await settings(this.db,order.shop_id),
+      let evidenceValid = true;
+      try { await assertOrderEvidence(this.db,order); }
+      catch (cause) {
+        if (!(cause instanceof DomainError && cause.code === 'locked')) throw cause;
+        evidenceValid = false;
+      }
+      return { evidenceValid, orderId:id, orderRevision:order.revision, settings:await settings(this.db,order.shop_id),
         ...await arrivalItems(this.db,order) };
     }));
   }
@@ -1024,6 +1044,7 @@ export class OrderStore {
     input = copyOrderWriteInput(input);
     const token = options.paymentLinkConfirmationToken;
     const confirmation = options.arrivalConfirmation && { settingsRevision:options.arrivalConfirmation.settingsRevision,
+      deletions:options.arrivalConfirmation.deletions?.map(row => ({ ...row })),
       resets:options.arrivalConfirmation.resets.map(row => ({ ...row })) };
     let linkWrite = input?.payment?.kind === 'payment_link';
     return this.enqueue(async () => {

@@ -1,3 +1,4 @@
+import { trackedEdits } from './arrivalPresentation';
 import { currencyOrderInput, currencyOrderToInput, draftCurrencyChangeNeedsConfirmation } from '../domain/currencyOrder';
 import { getCurrencyDefinition } from '../domain/staged/currency';
 import type { CurrencyCode } from '../domain/staged/currency';
@@ -14,7 +15,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { randomUUID } from 'expo-crypto';
 import { useApp } from '../AppProvider';
 import { DomainError, SHIPPING, blankInput, countChars, editable, errorMessage, financialProtectionMessage } from '../domain/model';
-import type { FormItem, Shipping } from '../domain/model';
+import type { FormItem, OrderItem, Shipping } from '../domain/model';
 import type { OrderWriteInput } from '../data/paymentLinkData';
 import { validatePaymentUrl, validateCurrentPaymentUrl } from '../domain/paymentLinkUrl';
 import type { StagedPaymentSnapshot } from '../domain/paymentLink';
@@ -45,6 +46,9 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   const itemFieldsExpanded = expandedFields || width - insets.left - insets.right - 64 < 326 + Math.max(0, Math.ceil(30 * fontScale) - 32);
   const isNew = !orderId;
   const [form, setForm] = useState<OrderWriteInput | null>(null);
+  const tracking = useRef<{
+    items: OrderItem[]; snapshot: Awaited<ReturnType<typeof store.getOrderArrivals>>; removed: Set<string>;
+  } | null>(null);
   const current = useRef<OrderWriteInput | null>(null);
   const [currency,setCurrency]=useState<CurrencyCode>('HKD');
   const actualCurrency=useRef<CurrencyCode>('HKD');
@@ -124,7 +128,10 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
     alive.current = true; let active = true;
     (async () => {
       if (orderId) {
-        const detail = await store.getCurrencyOrder(orderId);
+        const [detail,snapshot] = await Promise.all([store.getCurrencyOrder(orderId),store.getOrderArrivals(orderId)]);
+        if (snapshot.orderRevision !== detail.order.revision) throw new DomainError('conflict','資料已變更，請重新核對。');
+        if (!snapshot.evidenceValid) throw new DomainError('locked',financialProtectionMessage);
+        if (active) tracking.current = {items:detail.items,snapshot,removed:new Set()};
         if (detail.financialState === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
         if (!editable(detail.order, detail.financialState)) throw new DomainError('locked', '此訂單金額及對外資料已鎖定，請返回詳情。');
         if (active) { revision.current = detail.order.revision; storedPayment.current = detail.payment; actualCurrency.current=detail.order.currency;setCurrency(detail.order.currency);current.current = currencyOrderToInput(detail); setForm(current.current); setError(''); }
@@ -254,7 +261,19 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       await review.prepare(orderId ? { orderId, revision: revision.current } : { requestId: request.current }, value,actualCurrency.current);
     } finally { preparing.current = false; if (alive.current) setPreparingReview(false); }
   }
-  async function save(allowExpiredPending = false) {
+  function removeItem(item: FormItem) {
+    const original = current.current;
+    const remove = () => {
+      if (!original || original !== current.current || !alive.current || saving.current) return;
+      tracking.current?.removed.add(item.id);
+      change({...original,items:original.items.filter(row=>row.id!==item.id)},'items');
+    };
+    if (!tracking.current?.snapshot.items.some(row=>row.id===item.id && row.status)) return remove();
+    Alert.alert(tr('移除商品？'),tr`儲存訂單時會一併刪除「${item.name}」的到貨紀錄。`,[
+      {text:tr('取消'),style:'cancel'},{text:tr('移除商品'),style:'destructive',onPress:remove},
+    ]);
+  }
+  async function save(allowExpiredPending = false, resetConfirmed = false) {
     if (!current.current || saving.current || preparing.current || review.getSnapshot().phase === 'preparing' || review.getSnapshot().phase === 'confirming') return;
     const value = current.current;
     const code=actualCurrency.current;
@@ -273,6 +292,23 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       }
       setError(errorMessage(cause)); return;
     }
+    const source = orderId ? tracking.current : null;
+    const arrivalConfirmation = source && trackedEdits(source.items,source.snapshot.items,source.snapshot.settings.revision,value.items);
+    if (arrivalConfirmation && source) {
+      if (arrivalConfirmation.deletions.some(row=>!source.removed.has(row.itemId))) {
+        setError('請重新核對並確認刪除商品及其到貨紀錄。'); return;
+      }
+      if (arrivalConfirmation.resets.length && !resetConfirmed) {
+        const count = arrivalConfirmation.resets.length;
+        Alert.alert(tr('重設到貨狀態？'),tr`已更改 ${count} 項商品的名稱或數量。儲存後，這些商品會重設為未到貨。`,[
+          {text:tr('取消'),style:'cancel'},
+          {text:tr('確認重設並儲存'),onPress:()=>{
+            if (alive.current && current.current === value && tracking.current === source) void save(allowExpiredPending,true);
+          }},
+        ]);
+        return;
+      }
+    }
     saving.current = true; closed.current = true; clearTimer(); setBusy(true); setError(''); Keyboard.dismiss();
     try {
       await draftWrites.current;
@@ -281,7 +317,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         throw new DomainError('payment_link_data','付款連結資料或確認會話無效，請重新核對。');
       }
       const id = orderId ?? await store.createCurrencyOrder(request.current,currencyOrderInput(value,code),{...options,expectedDraftEditSeq:writtenSeq.current});
-      if (orderId) await store.updateCurrencyOrder(orderId,revision.current,currencyOrderInput(value,code),options);
+      if (orderId) await store.updateCurrencyOrder(orderId,revision.current,currencyOrderInput(value,code),{...options,arrivalConfirmation:arrivalConfirmation ?? undefined});
       if(alive.current) router.replace({ pathname: '/order/[id]', params: { id } });
     } catch (cause) {
       closed.current = false; review.invalidate('error'); if(alive.current){setError(errorMessage(cause));void persist(value, sequence.current);}
@@ -369,7 +405,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
                     placeholder={tr("輸入商品名稱")} placeholderTextColor={color.muted} selectionColor={color.ink} value={item.name} editable={!busy} multiline submitBehavior="blurAndSubmit"
                     style={f.itemName} onFocus={() => revealInput(`item.${item.id}.name`)} onBlur={() => releaseInput(`item.${item.id}.name`)} onChangeText={(value) => itemChange(item.id, 'name', value)} />
                   <Pressable accessibilityRole="button" accessibilityLabel={tr`移除商品 ${index + 1}`} accessibilityState={{ disabled: busy }} disabled={busy}
-                    onPress={() => change({ ...form, items: form.items.filter((entry) => entry.id !== item.id) }, 'items')}
+                    onPress={() => removeItem(item)}
                     style={({ pressed }) => [e.iconButton, pressed && e.pressed]}><Ionicons name="trash-outline" size={17} color={color.muted} /></Pressable>
                 </View>
                 {!!fields[`item.${item.id}.name`] && <Text accessibilityRole="alert" style={e.error}>{trMessage(fields[`item.${item.id}.name`])}</Text>}

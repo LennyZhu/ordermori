@@ -13,12 +13,13 @@ import { statusText } from './common';
 import { color, tokens } from './theme';
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
-export function TaskHeader({ options, navigation, back }: NativeStackHeaderProps) {
+export function TaskHeader({ options, navigation, back, route }: NativeStackHeaderProps) {
   useLanguage();
   const router = useRouter();
   const { fontScale } = useWindowDimensions();
   const right = options.headerRight?.({ tintColor: color.ink, canGoBack: !!back, backgroundColor: color.bg });
-  const expanded = fontScale > 1.5;
+  // The short order edit label fits the symmetric side slots even at large text sizes.
+  const expanded = fontScale > 1.5 && !(route?.name === 'order/[id]' && right);
   return <SafeAreaView edges={['top', 'left', 'right']} style={{ backgroundColor: color.bg }}>
     <View style={[e.navigation, { minHeight: Math.max(48, Math.ceil(24 * fontScale + 4)) }]}>
       <View style={[e.navigationSide, expanded && { width: 44 }]}>{options.headerLeft?.({ tintColor: color.ink, canGoBack: !!back, backgroundColor: color.bg }) ?? <Pressable accessibilityRole="button" accessibilityLabel={tr("返回")}

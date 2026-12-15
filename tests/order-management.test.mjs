@@ -1,3 +1,6 @@
+import { trackedEdits, progress, statusLabel, managementPermissions } from '../src/ui/arrivalPresentation.ts';
+import { language } from '../src/i18n/index.ts';
+import { currencyOrderInput } from '../src/domain/currencyOrder.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -51,7 +54,7 @@ test('same-name catalog additions, reorder, prices and deletion preserve only re
   await s.setItemArrivalStatus(target(id),a.id,1,'arrived');
   await s.setItemArrivalStatus(target(id),b.id,1,'out_of_stock');
   input.items=await s.pickProductForOrder(id,1,product,1,'local',[c,{...a,price:'25'}]);
-  await s.updateOrder(id,1,input);
+  await s.updateOrder(id,1,input,{arrivalConfirmation:{settingsRevision:1,resets:[],deletions:[{itemId:b.id,revision:2}]}});
   const result=await s.getOrderArrivals(id), added=result.items[2].id;
   assert.ok(![a.id,b.id,c.id,product,'local'].includes(added));
   assert.deepEqual(result.items.map(i=>[i.id,i.status]),[[c.id,'pending'],[a.id,'arrived'],[added,'pending']]);
@@ -68,9 +71,10 @@ test('tracked rename and quantity require matching confirmation, revision and ne
   const id=await order(f,{count:2}), input=toInput(await s.getOrder(id)), a=input.items[1];
   await s.setItemArrivalStatus(target(id),a.id,1,'arrived');
   const before=await readBackupData(f.adapter);
+  const deletions=[{itemId:input.items[0].id,revision:1}];
   input.items=[{...a,name:'New',quantity:'4'}];
-  const save=(revision,name)=>s.updateOrder(id,1,input,{arrivalConfirmation:{settingsRevision:1,resets:[{itemId:a.id,revision,name,quantity:4}]}});
-  for (const attempt of [()=>s.updateOrder(id,1,input),()=>save(1,'New'),()=>save(2,'Other')]) {
+  const save=(revision,name)=>s.updateOrder(id,1,input,{arrivalConfirmation:{settingsRevision:1,deletions,resets:[{itemId:a.id,revision,name,quantity:4}]}});
+  for (const attempt of [()=>s.updateOrder(id,1,input,{arrivalConfirmation:{settingsRevision:1,deletions,resets:[]}}),()=>save(1,'New'),()=>save(2,'Other')]) {
     await assert.rejects(attempt(),{code:'arrival_reset'});
     assert.deepEqual(await readBackupData(f.adapter),before);
   }
@@ -187,4 +191,89 @@ test('invalid management backups reject before replacement and transaction failu
   const before=await readBackupData(f.adapter);
   await assert.rejects(replaceData(f.adapter,data,randomUUID(),randomUUID(),DATE,async()=>{throw Error('injected');}),/injected/);
   assert.deepEqual(await readBackupData(f.adapter),before);
+});
+
+test('[A2] disabled tracking permits confirmed reset and deletion together, with atomic conflict rollback',async t=>{
+  const f=await setup(t),s=f.store;
+  const {shopId}=await enable(s), id=await order(f,{count:3});
+  const detail=await s.getOrder(id), input=toInput(detail), [a,b,c]=input.items;
+  await s.setItemArrivalStatus(target(id),a.id,1,'arrived');
+  await s.setItemArrivalStatus(target(id),b.id,1,'out_of_stock');
+  await s.setItemArrivalStatus(target(id),c.id,1,'arrived');
+  await s.saveShopArrivalSettings(shopId,1,false);
+  const snapshot=await s.getOrderArrivals(id);
+  input.items=[{...a,name:'  New name  ',quantity:'2'},{...c,price:'20'}];
+  const proof=trackedEdits(detail.items,snapshot.items,snapshot.settings.revision,input.items);
+  assert.deepEqual(proof,{settingsRevision:2,resets:[{itemId:a.id,revision:2,name:'New name',quantity:2}],deletions:[{itemId:b.id,revision:2}]});
+  const before=await readBackupData(f.adapter);
+  const save=arrivalConfirmation=>s.updateCurrencyOrder(id,1,currencyOrderInput(input,'HKD'),{arrivalConfirmation});
+  await assert.rejects(save(undefined),{code:'arrival_delete'});
+  await assert.rejects(save({...proof,settingsRevision:1}),{code:'arrival_delete'});
+  await assert.rejects(save({...proof,deletions:[{itemId:b.id,revision:1}]}),{code:'arrival_delete'});
+  await assert.rejects(save({...proof,resets:[]}),{code:'arrival_reset'});
+  assert.deepEqual(await readBackupData(f.adapter),before);
+  await save(proof);
+  const after=await s.getOrderArrivals(id);
+  assert.equal(after.settings.enabled,false);
+  assert.deepEqual(after.items.map(i=>[i.id,i.status,i.revision]),[[a.id,'pending',3],[c.id,'arrived',2]]);
+  await assert.rejects(s.setItemArrivalStatus(target(id,2,2),a.id,3,'arrived'),locked);
+  await assert.rejects(s.startOrderArrivalTracking(target(id,2,2)),locked);
+  assert.equal((await s.getOrder(id)).items[0].quantity,2);
+  await enable(s);
+  assert.equal((await s.getArrivalSummaries()).get(id).arrived,1);
+});
+
+test('[A2] stale deletion or a valid edit confirmation cannot bypass financial locks',async t=>{
+  const f=await setup(t),s=f.store;
+  const {shopId}=await enable(s),id=await order(f,{count:2});
+  const detail=await s.getOrder(id), input=toInput(detail), deleted=input.items.pop();
+  const plan=async()=>{const snapshot=await s.getOrderArrivals(id);return trackedEdits(detail.items,snapshot.items,snapshot.settings.revision,input.items);};
+  const stale=await plan();
+  await s.setItemArrivalStatus(target(id),deleted.id,1,'arrived');
+  await assert.rejects(s.updateOrder(id,1,input,{arrivalConfirmation:stale}),{code:'arrival_delete'});
+  await s.saveShopArrivalSettings(shopId,1,false);
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'correct_payment','incorrect');
+  const before=await readBackupData(f.adapter);
+  await assert.rejects(s.updateOrder(id,3,input,{arrivalConfirmation:await plan()}),locked);
+  assert.deepEqual(await readBackupData(f.adapter),before);
+});
+
+test('[A2] list progress counts rows, handles mixed tracking and renders both languages',async t=>{
+  const f=await setup(t),s=f.store,id=await order(f,{count:3});
+  assert.equal(await s.getArrivalSummaries(),null);
+  const {shopId}=await enable(s);
+  assert.equal(progress((await s.getArrivalSummaries()).get(id)),'未追蹤到貨');
+  await s.startOrderArrivalTracking(target(id));
+  const input=toInput(await s.getOrder(id)),[a,b]=input.items;
+  await s.setItemArrivalStatus(target(id),a.id,1,'arrived');
+  await s.setItemArrivalStatus(target(id),b.id,1,'out_of_stock');
+  await s.saveShopArrivalSettings(shopId,1,false);
+  input.items.push({id:'draft',name:'Other',price:'1',quantity:'10'});
+  await s.updateOrder(id,1,input);
+  await enable(s);
+  const summary=(await s.getArrivalSummaries()).get(id);
+  assert.equal(progress(summary),'已到貨 1/4 項 · 斷貨 1 項 · 未追蹤 1 項');
+  await language.initialize({getItem:async()=> 'en',setItem:async()=>{}},['en']);
+  assert.equal(progress(summary),'Arrived 1/4 · Out of stock 1 · Not tracked 1');
+  assert.deepEqual(['pending','arrived','out_of_stock'].map(statusLabel),['Pending','Arrived','Out of stock']);
+  await language.select('zh-HK');
+  await s.startOrderArrivalTracking(target(id,2,3));
+  assert.equal(progress((await s.getArrivalSummaries()).get(id)),'已到貨 1/4 項 · 斷貨 1 項');
+});
+
+test('[A2] UI uses strictest lifecycle and verified evidence even when payment history looks normal',async t=>{
+  const f=await setup(t),s=f.store;
+  await enable(s);
+  const id=await order(f);
+  await s.changeStatus(id,1,'mark_paid','');
+  const detail=await s.getOrder(id);
+  assert.equal(managementPermissions(detail.order,true,false).note,true);
+  f.db.exec('DROP TRIGGER financial_evidence_lock_update');
+  f.db.prepare('UPDATE financial_locks SET snapshot_hash=? WHERE order_id=?').run('b'.repeat(64),id);
+  const snapshot=await s.getOrderArrivals(id);
+  assert.equal(snapshot.evidenceValid,false);
+  const denied={arrival:false,note:false,confirmCompleted:false};
+  assert.deepEqual(managementPermissions(detail.order,snapshot.evidenceValid,true),denied);
+  assert.deepEqual(managementPermissions({...detail.order,order_status:'cancelled',payment_status:'refunded'},true,true),denied);
 });

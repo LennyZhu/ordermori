@@ -1,9 +1,10 @@
+import { InternalNote, useArrivalControls } from '../../src/ui/OrderManagement';
 import { tr, trMessage } from "../../src/i18n";
 import { useLanguage } from "../../src/i18n/react";
 import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useApp } from '../../src/AppProvider';
 import { availableActions, editable, errorMessage, financialProtectionMessage } from '../../src/domain/model';
@@ -35,6 +36,7 @@ export default function OrderDetailScreen() {
   const { store, version } = useApp();
   const { fontScale } = useWindowDimensions();
   const [data, setData] = useState<CurrencyOrderDetail | null>(null);
+  const management = useArrivalControls(id,data?.order,data?.financialState === 'inconsistent');
   const [error, setError] = useState(''); const [retry, setRetry] = useState(0);
   const [pending, setPending] = useState<{ action: Action; order: CurrencyOrder } | null>(null);
   const [productSeed,setProductSeed] = useState<OrderProductSeed | null>(null),[catalogMessage,setCatalogMessage] = useState('');
@@ -56,11 +58,19 @@ export default function OrderDetailScreen() {
   }
   if (!data || data.order.id!==id) return error ? <View style={s.content}><ErrorNotice message={trMessage(error)} retry={() => setRetry((v) => v + 1)} /><Button secondary title={tr("返回訂單")} onPress={() => router.replace('/')} /></View> : <Loading />;
   const order = data.order;
+  const canEdit = editable(order, data.financialState);
   const inconsistent = data.financialState === 'inconsistent';
   const actions = inconsistent ? [] : availableActions(order);
   const primaryAction = actions.find((action) => action === 'mark_paid' || action === 'fulfill');
   const openAction = (action: Action) => { setReason(''); setOperationError(''); setPending({ action, order }); };
   return <SafeAreaView edges={['left', 'right', 'bottom']} style={s.page}>
+    <Stack.Screen options={{ headerRight: () => canEdit ? (
+      <Pressable accessibilityRole="button" accessibilityLabel={tr('編輯')}
+        onPress={() => router.push({ pathname: '/order/edit/[id]', params: { id } })}
+        style={({ pressed }) => [e.iconButton, pressed && e.pressed]}>
+        <Text maxFontSizeMultiplier={1.8} style={e.actionText}>{tr('編輯')}</Text>
+      </Pressable>
+    ) : null }} />
     <ScrollView contentContainerStyle={e.content}>
       {!!error && <ErrorNotice message={trMessage(error)} retry={() => setRetry((v) => v + 1)} />}
       <View style={{ gap: 12 }}>
@@ -73,21 +83,30 @@ export default function OrderDetailScreen() {
           <View style={{ gap: 2, maxWidth: '100%' }}><Text style={e.caption}>{tr`應付總額`}</Text><Text style={[e.numeric, d.summaryAmount]}>{orderMoney(order.total_cents,order.currency)}</Text></View>
         </View>
         <OrderStates order={order} />
-        <View style={[e.rowWrap, { justifyContent: 'space-between' }]}>
-          {(inconsistent || order.financial_locked_at) && <View style={[e.row, { flex: 1, alignItems: 'flex-start' }]}><Ionicons name="lock-closed-outline" size={14} color={color.muted} />
-            <Text style={[e.caption, { flex: 1 }]}>{inconsistent ? tr(financialProtectionMessage) : tr("曾確認付款，金額及對外資料已永久鎖定。")}</Text></View>}
-          {editable(order, data.financialState) && <TextAction title={tr("修改訂單")} icon="create-outline" onPress={() => router.push({ pathname: '/order/edit/[id]', params: { id } })} />}
-        </View>
+        {(inconsistent || order.financial_locked_at) && <View style={[e.row, { alignItems: 'flex-start' }]}>
+          <Ionicons name="lock-closed-outline" size={14} color={color.muted} />
+          <Text style={[e.caption, { flex: 1 }]}>{inconsistent ? tr(financialProtectionMessage) : tr("曾確認付款，金額及對外資料已永久鎖定。")}</Text>
+        </View>}
       </View>
       <View style={e.surface}>
-        <View style={[e.inset, { paddingBottom: 4 }]}><SectionHeading title={tr`商品明細 · ${data.items.length}`} /><Text style={e.caption}>{tr`點按星號，將本單商品另存為常用商品。`}</Text>{!!catalogMessage && <Text accessibilityLiveRegion="polite" style={e.caption}>{trMessage(catalogMessage)}</Text>}</View>
-        {data.items.map((item, index) => <View key={item.id}>
-          {index > 0 && <View style={[e.divider, { marginHorizontal: 14 }]} />}
-          <View style={d.itemRow}><View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-            <Text style={e.body}>{item.name_snapshot}</Text><Text style={e.caption}>{orderMoney(item.unit_price_cents,order.currency)} × {item.quantity}</Text>
-          </View><Text style={[e.numeric, { maxWidth: '35%' }]}>{orderMoney(item.line_total_cents,order.currency)}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={tr`將 ${item.name_snapshot} 儲存為常用商品`} onPress={()=>{setCatalogMessage('');setProductSeed({name:item.name_snapshot,currency:order.currency,unitMinor:item.unit_price_cents});}} style={({pressed})=>[e.iconButton,pressed&&e.pressed]}><Ionicons name="star-outline" size={18} color={color.muted}/></Pressable></View>
-        </View>)}
+        <View style={[e.inset, { paddingBottom: 4 }]}><SectionHeading title={tr`商品明細 · ${data.items.length}`} /><Text style={e.caption}>{tr`點按星號，將本單商品另存為常用商品。`}</Text>{!!catalogMessage && <Text accessibilityLiveRegion="polite" style={e.caption}>{trMessage(catalogMessage)}</Text>}{management.header}</View>
+        {data.items.map((item, index) => {
+          const name = <Text style={[e.body,management.enabled && d.itemName]}>{item.name_snapshot}</Text>;
+          const unit = <Text style={e.caption}>{orderMoney(item.unit_price_cents,order.currency)} × {item.quantity}</Text>;
+          const total = <Text style={[e.numeric,{maxWidth:management.enabled ? '55%' : '35%'}]}>{orderMoney(item.line_total_cents,order.currency)}</Text>;
+          return <View key={item.id}>
+            {index > 0 && <View style={[e.divider, { marginHorizontal: 14 }]} />}
+            <View style={[d.itemRow,management.enabled && d.trackedRow]}>
+              {management.enabled ? <View style={{flex:1,minWidth:0}}>
+                <View style={d.itemHeading}>{name}{total}</View>
+                <View style={d.itemMeta}>{unit}{management.row(item)}</View>
+              </View> : <>
+                <View style={{flex:1,minWidth:0,gap:3}}>{name}{unit}</View>{total}
+              </>}
+              <Pressable accessibilityRole="button" accessibilityLabel={tr`將 ${item.name_snapshot} 儲存為常用商品`} onPress={()=>{setCatalogMessage('');setProductSeed({name:item.name_snapshot,currency:order.currency,unitMinor:item.unit_price_cents});}} style={({pressed})=>[e.iconButton,pressed&&e.pressed]}><Ionicons name="star-outline" size={18} color={color.muted}/></Pressable>
+            </View>
+          </View>;
+        })}
         <View style={e.divider} />
         <View style={[e.inset, { gap: 8 }]}>
           <AmountRow label={tr("商品小計")} value={orderMoney(order.subtotal_cents,order.currency)} />
@@ -103,8 +122,9 @@ export default function OrderDetailScreen() {
         </View>
       </View>
       <OrderPaymentSection currency={order.currency} value={data.payment} readOnly />
-      {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={editable(order, data.financialState)} createNotice /> :
+      {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={canEdit} createNotice /> :
         <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
+      <InternalNote key={id} id={id} canEdit={management.canEditNote} />
       {actions.length > 0 && <View style={{ gap: 10 }}><SectionHeading title={tr("跟進訂單")} />
         <Text style={e.caption}>{tr`手動登記事實；App 不核實到帳、不寄貨，亦不執行退款。`}</Text>
         {primaryAction && <ActionButton title={actionTitle(primaryAction, order)} icon={primaryAction === 'mark_paid' ? 'checkmark-circle-outline' : 'cube-outline'} onPress={() => openAction(primaryAction)} />}
@@ -154,6 +174,10 @@ const d = StyleSheet.create({
   buyer: { fontSize: 24, lineHeight: 32, fontWeight: '600', color: color.ink },
   summaryAmount: { fontSize: 22, lineHeight: 31, fontWeight: '600' },
   itemRow: { paddingHorizontal: 14, paddingVertical: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  trackedRow: { paddingVertical: 6, gap: 6, alignItems: 'center' },
+  itemName: { flex: 1, minWidth: 0 },
+  itemHeading: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  itemMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', columnGap: 6 },
   actionRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 12 },
   timelineRail: { width: 10, alignItems: 'center', paddingTop: 6 },
   timelineDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: color.muted },

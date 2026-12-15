@@ -15,11 +15,11 @@ const translations = (preference, system = preference) => i18n.language.initiali
   getItem: async () => preference, setItem: async () => {},
 }, [system]);
 const modules = new Map();
-function ui({ store, pro, changes } = {}) {
+function ui({ store, pro, changes, alerts = [], orderId } = {}) {
   const paths = [], opened = [];
   const router = { push: path => paths.push(path), replace: path => paths.splice(-1, 1, path) };
   let hooks;
-  const native = Object.fromEntries(['Pressable', 'ScrollView', 'Text', 'View', 'TextInput', 'KeyboardAvoidingView'].map(name => [name, name]));
+  const native = Object.fromEntries(['Modal', 'Switch', 'Pressable', 'ScrollView', 'Text', 'View', 'TextInput', 'KeyboardAvoidingView'].map(name => [name, name]));
   const platform = {
     react: {
       ...React,
@@ -30,10 +30,10 @@ function ui({ store, pro, changes } = {}) {
         return [slot.current, value => { slot.current = typeof value === 'function' ? value(slot.current) : value; }];
       },
     },
-    'react-native': { ...native, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
+    'react-native': { ...native, Alert: { alert: (...args) => alerts.push(args) }, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
       useWindowDimensions: () => ({ fontScale: 2 }), Linking: { openURL: async url => { opened.push(url); } } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ bottom: 34 }) },
-    'expo-router': { useRouter: () => router, Stack: { Screen: 'StackScreen' }, Tabs: { Screen: 'TabScreen' } },
+    'expo-router': { useLocalSearchParams: () => ({id:orderId}), useRouter: () => router, Stack: { Screen: 'StackScreen' }, Tabs: { Screen: 'TabScreen' } },
     'expo-status-bar': { StatusBar: 'StatusBar' },
     'expo-constants': { expoConfig: { extra: { legal: require('../config/release.json') } } },
     '@expo/vector-icons/Ionicons': 'Ionicons',
@@ -50,7 +50,11 @@ function ui({ store, pro, changes } = {}) {
       if (name.endsWith('/AppProvider')) return { useApp: () => ({ store, version: changes?.version }), AppProvider: 'AppProvider' };
       if (name.endsWith('/usePro')) return { usePro: () => pro };
       if (name.endsWith('/proNative')) return { proEntitlements: changes?.entitlements };
-      if (name.endsWith('/common')) return { s: {}, color: {}, Loading: 'Loading', ErrorNotice: 'ErrorNotice' };
+      if (name.endsWith('/OrderManagement')) return load('src/ui/OrderManagement.tsx');
+      for (const component of ['OrderPaymentSection','ProductEditorModal','PaymentRequestActions']) {
+        if (name.endsWith('/'+component)) return { [component]:component };
+      }
+      if (name.endsWith('/common')) return { s: {}, dateText: String, shippingText:{}, statusText:{}, color: require('../src/ui/theme.ts').color, Loading: 'Loading', ErrorNotice: 'ErrorNotice' };
       const path = resolve(dirname(file), name);
       return /(?:editorial|ShopPlanCard|PrivacyPolicyLink)$/.test(path) ? load(path + '.tsx') : require(path + '.ts');
     } });
@@ -237,4 +241,165 @@ test('[B2C page adapters] real card wiring refreshes quota and entitlement, reta
   pro.hasPro = false;
   title(renderPro(), i18n.tr`永久解鎖 · ${pro.product.displayPrice}`).props.onPress();
   assert.deepEqual(actions, ['restore', 'purchase']);
+});
+
+test('[A2] bilingual setting toggles SQLite tracking without changing historical rows',async t=>{
+  const f=await fixture();
+  t.after(()=>f.db.close());
+  const id=await order(f);
+  await translations('en');
+  const screen=ui({store:f.store});
+  const render=screen.mount(screen.load('app/settings/index.tsx').ArrivalSetting);
+  render(); await settle();
+  const toggle=()=>find(render(),n=>n.type==='Switch').props;
+  assert.equal(toggle().accessibilityLabel,'Item Arrival Tracking');
+  assert.equal(toggle().value,false);
+  await toggle().onValueChange(true);
+  assert.equal(toggle().value,true);
+  assert.equal((await f.store.getOrderArrivals(id)).untracked,1);
+  await i18n.language.select('zh-HK');
+  assert.equal(toggle().accessibilityLabel,'商品到貨追蹤');
+  await toggle().onValueChange(false);
+  assert.equal(await f.store.getArrivalSummaries(),null);
+});
+
+test('[A2] internal note editor preserves conflicting text and explicitly reloads or clears',async t=>{
+  const f=await fixture(), alerts=[];
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  const id=await order(f), screen=ui({store:f.store,alerts});
+  const render=screen.mount(screen.load('src/ui/OrderManagement.tsx').InternalNote,{id,canEdit:true});
+  render(); await settle();
+  const action=()=>find(render(),n=>n.type?.name==='SectionHeading').props.right.props;
+  action().onPress();
+  const field=()=>find(render(),n=>n.props.multiline).props;
+  field().onChangeText('🌿'.repeat(501));
+  assert.equal(title(render(),'儲存備註').props.disabled,true);
+  field().onChangeText('local\ntext');
+  await f.store.saveOrderInternalNote(id,1,0,'remote');
+  title(render(),'儲存備註').props.onPress(); await settle();
+  assert.equal(field().value,'local\ntext');
+  assert.equal((await f.store.getOrderInternalNote(id)).content,'remote');
+  title(render(),'捨棄輸入並重新讀取').props.onPress(); await settle();
+  assert.equal(field().value,'remote');
+  title(render(),'清空備註').props.onPress();
+  title(render(),'儲存備註').props.onPress();
+  assert.equal((await f.store.getOrderInternalNote(id)).content,'remote');
+  alerts.pop()[2].find(a=>a.style==='destructive').onPress(); await settle();
+  assert.equal((await f.store.getOrderInternalNote(id)).content,'');
+  action().onPress();
+  field().onChangeText('saved');
+  title(render(),'儲存備註').props.onPress(); await settle();
+  assert.equal((await f.store.getOrderInternalNote(id)).content,'saved');
+});
+
+test('[A2] existing product row starts tracking and requires explicit correction after fulfillment',async t=>{
+  const f=await fixture(), alerts=[], changes={version:0};
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  const id=await order(f), s=f.store, screen=ui({store:s,alerts,changes});
+  const {useArrivalControls}=screen.load('src/ui/OrderManagement.tsx');
+  let detail=await s.getOrder(id);
+  const render=screen.mount(()=>useArrivalControls(id,detail.order));
+  const refresh=async()=>{ changes.version++; render(); await s.getShopArrivalSettings(); await settle(); return render(); };
+  const item=detail.items[0];
+  assert.equal((await refresh()).row(item),null);
+  await s.saveShopArrivalSettings(detail.order.shop_id,0,true);
+  title((await refresh()).header,'開始追蹤本單').props.onPress(); await settle();
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'fulfill','');
+  detail=await s.getOrder(id);
+  const row=(await refresh()).row(item);
+  assert.match(content(row),/未到貨/);
+  row.props.onPress();
+  alerts.pop()[2].find(a=>a.text==='已到貨').onPress();
+  assert.equal((await s.getOrderArrivals(id)).pending,1);
+  alerts.pop()[2].find(a=>a.text==='確認更正').onPress(); await settle();
+  assert.equal((await s.getOrderArrivals(id)).arrived,1);
+  await s.changeStatus(id,3,'refund','full');
+  detail=await s.getOrder(id);
+  const refunded=await refresh();
+  assert.equal(refunded.row(item).props.onPress,undefined);
+  assert.equal(refunded.canEditNote,true);
+});
+
+test('[A2 FIX1] detail bar uses item counts and keeps untracked items distinct in both languages',async()=>{
+  const {ArrivalProgress}=ui().load('src/ui/OrderManagement.tsx');
+  const render=summary=>ArrivalProgress({summary});
+  const summary={total:7,arrived:3,pending:1,out_of_stock:1,untracked:2};
+  await translations('zh-HK');
+  const tree=render(summary);
+  assert.match(content(tree),/到貨進度已到貨 3未到貨 1斷貨 1未追蹤 2/);
+  const weights=node=>elements(node).filter(n=>n.props.style?.flex).map(n=>n.props.style.flex);
+  assert.deepEqual(weights(tree),[3,1,1,2]);
+  const historical=render({total:4,untracked:4,pending:0,arrived:0,out_of_stock:0});
+  assert.equal(content(historical),'未追蹤到貨');
+  assert.deepEqual(weights(historical),[]);
+  await i18n.language.select('en');
+  const completed=render({total:3,arrived:3,pending:0,out_of_stock:0,untracked:0});
+  assert.match(content(completed),/Arrival progressArrived 3Pending 0Out of stock 0/);
+  assert.deepEqual(weights(completed),[3]);
+  await i18n.language.select('zh-HK');
+});
+
+test('[A2 FIX1] tracked pills have a 44pt target and hide when tracking is disabled',async t=>{
+  const f=await fixture(), changes={version:0};
+  t.after(()=>f.db.close());
+  const s=f.store, {shopId}=await s.getShopArrivalSettings();
+  await s.saveShopArrivalSettings(shopId,0,true);
+  const id=await order(f), detail=await s.getOrder(id), item=detail.items[0];
+  const screen=ui({store:s,changes});
+  const {useArrivalControls}=screen.load('src/ui/OrderManagement.tsx');
+  const render=screen.mount(()=>useArrivalControls(id,detail.order));
+  const refresh=async()=>{changes.version++;render();await s.getShopArrivalSettings();return render();};
+  const colors=new Set();
+  let revision=1;
+  for (const status of ['pending','arrived','out_of_stock']) {
+    if (status!=='pending') await s.setItemArrivalStatus({orderId:id,orderRevision:1,settingsRevision:1},item.id,revision++,status);
+    const controls=await refresh(), button=controls.row(item);
+    assert.equal(controls.enabled,true);
+    assert.ok(button.props.style({pressed:false})[0].minHeight>=44);
+    assert.ok(find(button,n=>n.props.name==='chevron-down'));
+    colors.add(button.props.children.props.style[1].backgroundColor);
+  }
+  assert.equal(colors.size,3);
+  assert.ok([...colors].every(value=>typeof value==="string"));
+  await s.saveShopArrivalSettings(shopId,1,false);
+  const hidden=await refresh();
+  assert.equal(hidden.enabled,false);
+  assert.equal(hidden.row(item),null);
+  assert.equal(hidden.canEditNote,true);
+});
+
+test('[A2 FIX2] detail header centers title, routes Edit and removes the action after permanent lock', async t => {
+  const f = await fixture(), changes = {version:0};
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  const id = await order(f);
+  const screen = ui({store:f.store,orderId:id,changes});
+  const detail = screen.mount(screen.load('app/order/[id].tsx').default);
+  const header = screen.load('src/ui/editorial.tsx').TaskHeader;
+  const options = () => find(detail(),node=>node.type==='StackScreen').props.options;
+  const refresh = async () => { changes.version++; detail(); await f.store.getShopArrivalSettings(); await settle(); };
+  await refresh();
+  assert.equal(title(detail(),'修改訂單'),undefined);
+  assert.equal(content(options().headerRight()),'編輯');
+  await i18n.language.select('en');
+  const bar = screen.mount(header,{route:{name:'order/[id]'},options:{...options(),title:'Order details'}})();
+  const [left,center,right] = bar.props.children[0].props.children;
+  assert.equal(left.props.style[0].width,right.props.style[0].width);
+  assert.equal(center.props.style.textAlign,'center');
+  const edit = button(right,'Edit');
+  const target = edit.props.style({pressed:false})[0];
+  assert.ok(target.minWidth>=44 && target.minHeight>=44);
+  edit.props.onPress();
+  assert.equal(screen.paths[0].pathname,'/order/edit/[id]');
+  assert.equal(screen.paths[0].params.id,id);
+  await f.store.changeStatus(id,1,'mark_paid','');
+  await refresh();
+  assert.equal(options().headerRight(),null);
+  await f.store.changeStatus(id,2,'correct_payment','mistake');
+  await refresh();
+  assert.equal(options().headerRight(),null);
+  await i18n.language.select('zh-HK');
 });

@@ -13,7 +13,14 @@ export interface ArrivalTarget {
 }
 export interface EditConfirmation {
   settingsRevision: number;
+  deletions?: { itemId: string; revision: number }[];
   resets: { itemId: string; revision: number; name: string; quantity: number }[];
+}
+export interface ArrivalSummary {
+  total: number;
+  arrived: number;
+  out_of_stock: number;
+  untracked: number;
 }
 export interface ArrivalItem {
   id: string;
@@ -69,9 +76,15 @@ export async function reconcileItems(db: DatabasePort, order: Order, input: Form
   const arrivals = new Map((managed ? (await arrivalItems(db,order)).items : [])
     .filter(row => row.status !== null).map(row => [row.id,row.revision]));
   const changes = lines.map((line,position) => ({ line, position, prior: old.get(input[position].id) }));
+  for (const {prior,position} of changes) {
+    if (!prior && await db.first('SELECT id FROM order_items WHERE id=?',[input[position].id])) conflict();
+  }
   for (const row of existing) {
     if (ids.has(row.id)) continue;
-    if (arrivals.has(row.id) && !tracking?.enabled) throw new DomainError('locked','請先開啟到貨追蹤再刪除已追蹤商品。');
+    if (arrivals.has(row.id) && (confirmation?.settingsRevision !== tracking?.revision ||
+        !confirmation?.deletions?.some(entry => entry.itemId === row.id && entry.revision === arrivals.get(row.id)))) {
+      throw new DomainError('arrival_delete','請重新核對並確認刪除商品及其到貨紀錄。');
+    }
     await db.run('DELETE FROM order_items WHERE id=? AND order_id=? AND shop_id=?', [row.id,id,shop]);
   }
   // Move just the reordered rows beyond the old and new ranges before assigning unique positions.
@@ -83,7 +96,6 @@ export async function reconcileItems(db: DatabasePort, order: Order, input: Form
   const delta = (change: typeof changes[number]) => change.line.lineTotal - (change.prior?.line_total_cents ?? 0);
   for (const { prior,line,position } of changes.sort((a,b) => delta(a)-delta(b))) {
     if (!prior) {
-      if (await db.first('SELECT id FROM order_items WHERE id=?',[input[position].id])) conflict();
       const itemId = newId();
       await insertLine(db,itemId,id,shop,position,line);
       if (tracking?.enabled && arrivals.size) await db.run(
@@ -93,7 +105,7 @@ export async function reconcileItems(db: DatabasePort, order: Order, input: Form
     }
     const changed = prior.name_snapshot !== line.name || prior.quantity !== line.quantity;
     if (changed && arrivals.has(prior.id)) {
-      if (!tracking?.enabled) throw new DomainError('locked','請先開啟到貨追蹤再修改已追蹤商品。');
+      if (!tracking || (!tracking.enabled && !confirmation)) throw new DomainError('locked','請確認商品名稱或數量變更後，將此商品重設為未到貨。');
       if (confirmation?.settingsRevision !== tracking.revision || !confirmation.resets.some(r =>
         r.itemId === prior.id && r.revision === arrivals.get(prior.id) && r.name === line.name && r.quantity === line.quantity)) {
         throw new DomainError('arrival_reset','請確認商品名稱或數量變更後，將此商品重設為未到貨。');

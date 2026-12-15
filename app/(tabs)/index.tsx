@@ -1,3 +1,5 @@
+import { progress } from '../../src/ui/arrivalPresentation';
+import type { ArrivalSummary } from '../../src/data/orderManagement';
 import { t, tr, trMessage } from "../../src/i18n";
 import { useLanguage } from "../../src/i18n/react";
 import { useEffect, useState } from 'react';
@@ -28,10 +30,18 @@ export default function OrdersScreen() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [data, setData] = useState<CurrencyHomeData | null>(null);
+  const [summaries, setSummaries] = useState<Map<string,ArrivalSummary> | null>(null);
+  const [summaryError,setSummaryError] = useState('');
   const [resumeDraft, setResumeDraft] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    store.getArrivalSummaries().then(rows => { if (active) { setSummaries(rows); setSummaryError(''); } })
+      .catch((cause: unknown) => { if (active) { setSummaries(null); setSummaryError(errorMessage(cause)); } });
+    return () => { active = false; };
+  }, [store,version,retry]);
   useEffect(() => {
     let active = true;
     Promise.all([store.getCurrencyHome(search, filter), store.getCurrencyDraftInput()]).then(([value, input]) => {
@@ -92,13 +102,14 @@ export default function OrdersScreen() {
         {data && resumeDraft && <Pressable accessibilityRole="button" onPress={() => router.push('/order/new')} style={({ pressed }) => [h.draft, pressed && e.pressed]}>
           <Ionicons name="document-text-outline" size={19} color={color.ink} /><View style={{ flex: 1 }}><Text style={e.fieldLabel}>{tr`繼續未完成的訂單`}</Text><Text style={e.caption}>{tr`已暫存 · 不佔 Free 額度`}</Text></View><Ionicons name="chevron-forward" size={15} color={color.muted} />
         </Pressable>}
+        {!!summaryError && <ErrorNotice message={trMessage(summaryError)} retry={()=>setRetry(v=>v+1)} />}
         {!!error && <ErrorNotice message={trMessage(error) + (data ? tr(" 以下可能為上次讀取的資料。") : '')} retry={() => setRetry((v) => v + 1)} />}
         <View style={{ gap: 6 }}><SectionHeading title={search ? tr("搜尋結果") : filter === 'all' ? tr("最近訂單") : t(filter)}
           right={pro.hasPro ? <Text style={h.quota}>{tr('Pro · 無限訂單')}</Text> : data ? <Text style={h.quota}>{tr`本月已建立 ${data.quota.used} / ${FREE_LIMIT} 張訂單`}</Text> : undefined} />
           {data && !data.quota.canCreate && <Text style={e.caption}>{trMessage(data.quota.clockRollback ? QUOTA_CLOCK_ERROR : QUOTA_EXHAUSTED)}</Text>}
         </View>
       </View>}
-      renderItem={({ item, index }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.buyer_identifier}，${item.order_number}，${orderMoney(item.total_cents,item.currency)}，${tr(statusText[item.order_status])}，${tr(statusText[item.payment_status])}，${tr(statusText[item.fulfillment_status])}`}
+      renderItem={({ item, index }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.buyer_identifier}，${item.order_number}，${orderMoney(item.total_cents,item.currency)}，${tr(statusText[item.order_status])}，${tr(statusText[item.payment_status])}，${tr(statusText[item.fulfillment_status])}${summaries ? "，"+progress(summaries.get(item.id)) : ""}`}
         onPress={() => router.push({ pathname: '/order/[id]', params: { id: item.id } })}
         style={({ pressed }) => [h.orderRow, { opacity: pressed ? 0.6 : 1,
           borderTopLeftRadius: index === 0 ? 14 : 0, borderTopRightRadius: index === 0 ? 14 : 0,
@@ -106,6 +117,9 @@ export default function OrdersScreen() {
         <View style={[e.row, { alignItems: 'flex-start' }]}><Text style={[e.body, { flex: 1, minWidth: 0, fontWeight: '500' }]}>{item.buyer_identifier}</Text>
           <Text style={[e.numeric, { fontSize: 16, fontWeight: '600', maxWidth: '50%' }]}>{orderMoney(item.total_cents,item.currency)}</Text></View>
         <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}</Text><OrderStates order={item} />
+        {summaries?.has(item.id) && <Text style={[e.caption,!!summaries.get(item.id)?.out_of_stock && {color:color.error}]}>
+          {progress(summaries.get(item.id))}
+        </Text>}
       </Pressable>}
       ItemSeparatorComponent={() => <View style={{ backgroundColor: color.surface, paddingHorizontal: 14 }}><View style={e.divider} /></View>}
       ListEmptyComponent={loading ? <View style={h.empty}><ActivityIndicator color={color.ink} /><Text style={e.caption}>{tr`正在讀取訂單…`}</Text></View> : error ? <View /> : <View style={h.empty}>
