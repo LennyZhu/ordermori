@@ -140,7 +140,7 @@ test('[B4-R1 production restore] two omission restores with restarts retain the 
   assert.deepEqual(await readBackupData(f.app.adapter), before);
 });
 
-test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v15 tombstone ZIP', async t => {
+test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v16 tombstone ZIP', async t => {
   const f = await setup(t), fresh = await setup(t);
   const omitted = await f.save();
   const id = await order(f.app), older = await f.save();
@@ -150,7 +150,7 @@ test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a 
   const tombstoneZip = await f.save();
   const manifest = JSON.parse(Buffer.from(unzipSync(readFileSync(tombstoneZip))['manifest.json']).toString());
   assert.equal(manifest.version, 1);
-  assert.equal(manifest.schemaVersion, 15);
+  assert.equal(manifest.schemaVersion, 16);
   await fresh.restore(tombstoneZip);
   await fresh.restart();
   assert.equal((await read(fresh.app)).orders.length, 0);
@@ -251,8 +251,8 @@ test('[B4-R1 production restore] V2 link and historical PNG stay intact; notice,
   assert.equal((await f.app.store.getPaymentRequest(id)).totalCents, initial.order.total_cents);
 });
 
-for (const version of [10, 11, 12, 13, 14]) {
-  test(`[B4-R1 production restore] legal v${version} ZIP migrates factual paid history and never-paid rows to v15`, async t => {
+for (const version of [10, 11, 12, 13, 14, 15]) {
+  test(`[B4-R1 production restore] legal v${version} ZIP migrates factual paid history and never-paid rows to v16`, async t => {
     const legacy = await setup(t, version), target = await setup(t);
     const id = await order(legacy.app), plain = await order(legacy.app);
     await legacy.app.store.changeStatus(id, 1, 'mark_paid', '');
@@ -263,7 +263,8 @@ for (const version of [10, 11, 12, 13, 14]) {
     await target.restore(archive);
     await target.restart();
     const after = await read(target.app);
-    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 15);
+    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 16);
+    assert.deepEqual(after.order_item_arrivals, []);
     assert.deepEqual(after.financial_locks.map(lock => lock.order_id), [id]);
     assert.equal((await target.app.store.getOrder(plain)).financialState, 'never_paid');
     assert.deepEqual(after.financial_lock_events.map(event => event.to_value), ['paid']);
@@ -313,7 +314,7 @@ test('[B4-R1 SQLite] v14 backfills corrected and refunded orders with all five c
   assert.deepEqual(business, before);
   assert.equal(locks.length, 5);
   assert.equal(events.length, 14);
-  assert.equal(await checkSchema(f.app.adapter, reference), 15);
+  assert.equal(await checkSchema(f.app.adapter, reference), 16);
 });
 
 for (const point of ['backfill', 'version']) {
@@ -427,7 +428,7 @@ test('[B4-R1 production restore] self-consistent v14 archives with altered money
   }
 });
 
-test('[B4-R1 production restore] v15 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
+test('[B4-R1 production restore] v16 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
   const f = await setup(t), target = await setup(t);
   const id = await order(f.app);
   await f.app.store.changeStatus(id, 1, 'mark_paid', '');
@@ -500,4 +501,61 @@ test('[B4-R1 production restore] staging, media, root-row and pre-commit failure
   const after = await read(target.app);
   assert.equal(after.financial_locks.length, 2);
   assert.deepEqual(readFileSync(join(rootPath, after.backup_state[0].media_generation, added.row.relativePath)), png);
+});
+
+for (const currency of ['HKD','CNY','TWD','JPY','KRW']) {
+  test(`[A1] ${currency} management keeps link consent, notice, customer copies and financial evidence unchanged`,async t => {
+    const f=await setup(t), s=f.app.store;
+    const { shopId }=await s.getShopArrivalSettings();
+    await s.saveShopArrivalSettings(shopId,0,true);
+    const id=await currencyOrder(f,currency,true), target={orderId:id,orderRevision:1,settingsRevision:1};
+    const state=await s.getOrderArrivals(id), item=state.items[0].id;
+    assert.equal(state.total,1); // quantity two
+    assert.equal(state.pending,1);
+    const customerOutput=async()=>{
+      const output=[noticeSourceKey(await s.getPaymentRequest(id))];
+      for (const kind of ['message','link']) await s.copyPaymentRequest(id,kind,async text=>{output.push(text);return true;});
+      return output;
+    };
+    const before=await customerOutput();
+    await s.saveOrderInternalNote(id,1,0,'PRIVATE_ONLY_🚫');
+    const result=await s.setItemArrivalStatus(target,item,1,'out_of_stock');
+    assert.equal(result.arrived,0);
+    assert.equal(result.out_of_stock,1);
+    assert.deepEqual(await customerOutput(),before);
+    assert.equal(JSON.stringify(await s.getNoticeContext(id)).includes('PRIVATE_ONLY'),false);
+    await s.changeCurrencyOrderStatus(id,1,'mark_paid','');
+    const frozen=await read(f.app);
+    await s.setItemArrivalStatus({...target,orderRevision:2},item,2,'arrived');
+    await s.saveOrderInternalNote(id,2,1,'second private note');
+    const after=await read(f.app);
+    for (const table of Object.keys(frozen)) {
+      if (!['order_item_arrivals','order_internal_notes'].includes(table)) assert.deepEqual(after[table],frozen[table],table);
+    }
+  });
+}
+
+test('[A1] Manifest v1 production ZIP restores disabled tracking, notes, PNG and locked evidence',async t=>{
+  const f=await setup(t), fresh=await setup(t), s=f.app.store;
+  const {shopId}=await s.getShopArrivalSettings();
+  await s.saveShopArrivalSettings(shopId,0,true);
+  const id=await order(f.app,{count:2}), {row,path}=await savePng(f,id);
+  const item=(await s.getOrderArrivals(id)).items[0].id;
+  await s.saveOrderInternalNote(id,1,0,'private');
+  await s.setItemArrivalStatus({orderId:id,orderRevision:1,settingsRevision:1},item,1,'arrived');
+  assert.equal(hash(readFileSync(path)),row.sha256);
+  assert.equal(hash(noticeSourceKey(await s.getPaymentRequest(id))),row.dataHash);
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.saveShopArrivalSettings(shopId,1,false);
+  const zip=await f.save();
+  const manifest=JSON.parse(Buffer.from(unzipSync(readFileSync(zip))['manifest.json']).toString());
+  assert.equal(manifest.version,1);
+  assert.equal(manifest.schemaVersion,16);
+  await fresh.restore(zip);
+  await fresh.restart();
+  const expected=await read(f.app), actual=await read(fresh.app);
+  for (const table of ['order_item_arrivals','order_internal_notes','shop_arrival_settings','notice_files','financial_locks','financial_lock_events'])
+    assert.deepEqual(actual[table],expected[table],table);
+  assert.equal((await fresh.app.store.getOrderInternalNote(id)).content,'private');
+  assert.equal((await fresh.app.store.getShopArrivalSettings()).enabled,false);
 });

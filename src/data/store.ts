@@ -1,3 +1,4 @@
+import { ARRIVAL_MIGRATION } from './arrivalMigration.ts';
 import { assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
 import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail, CurrencyHomeData } from '../domain/currencyOrder.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
@@ -6,7 +7,9 @@ import { isNoticeLocale } from '../domain/noticeCopy.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
 import { CNY_MIGRATION } from './cnyMigration.ts';
 import { FINANCIAL_LOCK_MIGRATION } from './financialLockMigration.ts';
-import { recordFinancialEvidence } from './financialLockLedger.ts';
+import { arrivalItems, arrivalStatuses, conflict, hasManagement, initializeItems, insertLine, reconcileItems, settings, validInternalNote } from './orderManagement.ts';
+import type { ArrivalStatus, ArrivalTarget, EditConfirmation } from './orderManagement.ts';
+import { assertOrderEvidence, recordFinancialEvidence } from './financialLockLedger.ts';
 import { normalizeProduct, normalizeCurrencyProduct, appendCurrencyCatalogProduct } from '../domain/catalog.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
 import { DomainError, blankInput, countChars, editable, evaluate, financialProtectionMessage, financialState, transition } from '../domain/model.ts';
@@ -30,6 +33,7 @@ import type { PaymentCopyKind } from '../domain/paymentMessage.ts';
 import { copyOrderWriteInput, linkError, samePaymentLinkSelection, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
 import type { DataDraft, LinkCommitOptions, LinkDraftInput, LinkReviewTarget, OrderWriteInput, PaymentLinkRuntime, StoredOrderDetail } from './paymentLinkData.ts';
 
+type OrderEditOptions = LinkCommitOptions & { arrivalConfirmation?: EditConfirmation };
 type Binding = string | number | null;
 export interface DatabasePort {
   sha256?: PaymentLinkRuntime['sha256'];
@@ -127,10 +131,15 @@ export class OrderStore {
       });
       if (version < CNY_MIGRATION.version) await CNY_MIGRATION.prepare(this.db);
       await this.atomic(async () => {
-        const activeVersion = (await this.db.first<{ user_version: number }>('PRAGMA user_version'))!.user_version;
+        let activeVersion = (await this.db.first<{ user_version: number }>('PRAGMA user_version'))!.user_version;
         if (activeVersion === CNY_MIGRATION.version) {
           await FINANCIAL_LOCK_MIGRATION.prepare(this.db);
-          await this.db.exec(`PRAGMA user_version=${FINANCIAL_LOCK_MIGRATION.version}`);
+          activeVersion = FINANCIAL_LOCK_MIGRATION.version;
+          await this.db.exec(`PRAGMA user_version=${activeVersion}`);
+        }
+        if (activeVersion === FINANCIAL_LOCK_MIGRATION.version) {
+          await this.db.exec(ARRIVAL_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${ARRIVAL_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -822,9 +831,91 @@ export class OrderStore {
       await this.db.run('UPDATE drafts SET is_active=0 WHERE id=1 AND request_id=?', [requestId]); this.emit();
     });
   }
-  private async insertItems(orderId: string, shopId: string, input: ReturnType<typeof evaluate>) {
-    for (const [position, item] of input.items.entries()) await this.db.run(`INSERT INTO order_items(id,order_id,shop_id,position,name_snapshot,quantity,unit_price_cents,line_total_cents) VALUES(?,?,?,?,?,?,?,?)`,
-      [this.newId(), orderId, shopId, position, item.name, item.quantity, item.price, item.lineTotal]);
+  private async manage<T>(work: () => Promise<T>) {
+    return this.enqueue(async () => {
+      const result = await this.atomic(work);
+      this.emit();
+      return result;
+    });
+  }
+  async getShopArrivalSettings() {
+    return this.enqueue(async () => settings(this.db,(await this.state()).active_shop_id));
+  }
+  async saveShopArrivalSettings(shopId: string, expectedRevision: number, enabled: boolean) {
+    return this.manage(async () => {
+      if ((await this.state()).active_shop_id !== shopId || typeof enabled !== 'boolean') conflict();
+      const current = await settings(this.db,shopId);
+      if (current.revision !== expectedRevision) conflict();
+      await this.db.run(`INSERT INTO shop_arrival_settings(shop_id,enabled,revision,updated_at) VALUES(?,?,?,?)
+        ON CONFLICT(shop_id) DO UPDATE SET enabled=excluded.enabled,revision=excluded.revision,updated_at=excluded.updated_at`,
+        [shopId,Number(enabled),expectedRevision+1,this.now()]);
+      return settings(this.db,shopId);
+    });
+  }
+  async getOrderArrivals(id: string) {
+    return this.enqueue(() => this.atomic(async () => {
+      const order = await this.ownedOrder(id);
+      return { orderId:id, orderRevision:order.revision, settings:await settings(this.db,order.shop_id),
+        ...await arrivalItems(this.db,order) };
+    }));
+  }
+  private async managementOrder(id: string, revision: number) {
+    const order = await this.ownedOrder(id);
+    if (order.revision !== revision) conflict();
+    if (order.order_status !== 'active') throw new DomainError('locked','已取消訂單只供查看。');
+    currencyContext(order);
+    await assertOrderEvidence(this.db,order);
+    return order;
+  }
+  private async arrivalOrder(target: ArrivalTarget) {
+    const order = await this.managementOrder(target.orderId,target.orderRevision);
+    const config = await settings(this.db,order.shop_id);
+    if (!config.enabled || order.payment_status === 'refunded') throw new DomainError('locked','此訂單目前不可修改到貨資料。');
+    if (config.revision !== target.settingsRevision) conflict();
+    if (order.fulfillment_status !== 'pending' && target.confirmCompleted !== true)
+      throw new DomainError('arrival_completed','請確認要更正已完成訂單的到貨資料。');
+    return order;
+  }
+  async startOrderArrivalTracking(target: ArrivalTarget) {
+    const captured = { ...target };
+    return this.manage(async () => {
+      const order = await this.arrivalOrder(captured);
+      await initializeItems(this.db,order.id,order.shop_id,this.now());
+      return arrivalItems(this.db,order);
+    });
+  }
+  async setItemArrivalStatus(target: ArrivalTarget, itemId: string, expectedRevision: number, status: ArrivalStatus) {
+    const captured = { ...target };
+    return this.manage(async () => {
+      const order = await this.arrivalOrder(captured);
+      if (typeof itemId !== 'string' || !arrivalStatuses.includes(status) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) conflict();
+      const result = await this.db.run(`UPDATE order_item_arrivals SET status=?,revision=revision+1,updated_at=?
+        WHERE item_id=? AND order_id=? AND shop_id=? AND revision=?
+        AND EXISTS(SELECT 1 FROM order_items WHERE id=? AND order_id=? AND shop_id=?)`,
+        [status,this.now(),itemId,order.id,order.shop_id,expectedRevision,itemId,order.id,order.shop_id]);
+      if (result.changes !== 1) conflict();
+      return arrivalItems(this.db,order);
+    });
+  }
+  private async internalNote(order: Order) {
+    const row = await this.db.first<{content:string; revision:number; updated_at:string}>(
+      'SELECT content,revision,updated_at FROM order_internal_notes WHERE order_id=? AND shop_id=?',[order.id,order.shop_id]);
+    return { orderRevision:order.revision, content:row?.content ?? '', revision:row?.revision ?? 0, updatedAt:row?.updated_at ?? null };
+  }
+  async getOrderInternalNote(id: string) {
+    return this.enqueue(async () => this.internalNote(await this.ownedOrder(id)));
+  }
+  async saveOrderInternalNote(id: string, orderRevision: number, expectedRevision: number, content: string) {
+    return this.manage(async () => {
+      const order = await this.managementOrder(id,orderRevision);
+      if (!validInternalNote(content)) throw new DomainError('validation','內部備註最多 500 個字符。');
+      if ((await this.internalNote(order)).revision !== expectedRevision) conflict();
+      const result = await this.db.run(`INSERT INTO order_internal_notes(order_id,shop_id,content,revision,updated_at) VALUES(?,?,?,?,?)
+        ON CONFLICT(order_id) DO UPDATE SET content=excluded.content,revision=excluded.revision,updated_at=excluded.updated_at
+        WHERE order_internal_notes.shop_id=excluded.shop_id`, [id,order.shop_id,content,expectedRevision+1,this.now()]);
+      if (result.changes !== 1) conflict();
+      return this.internalNote(order);
+    });
   }
   async createOrder(requestId: string, input: OrderWriteInput, options: LinkCommitOptions = {}): Promise<string> {
     assertLegacyCurrency(input);
@@ -870,7 +961,9 @@ export class OrderStore {
           VALUES(?,?,?,?,?,?,?,'active','unpaid','pending',?,?,?,?,?,?,?,?${currencyInput ? ',?,?' : ''})`,
         [orderId, shop.id, `OM-${String(ordinal).padStart(6, '0')}`, requestId, values.buyer, shop.name, shop.description,
           values.shippingMethod, values.subtotal, values.discount, values.shipping, values.total, values.note, now, now, ...(currencyInput ? [draft.currency,draft.minorUnitDigits] : [])]);
-        await this.insertItems(orderId, shop.id, values);
+        for (const [position,item] of values.items.entries()) await insertLine(this.db,this.newId(),orderId,shop.id,position,item);
+        if (await hasManagement(this.db) && (await settings(this.db,shop.id)).enabled)
+          await initializeItems(this.db,orderId,shop.id,now);
         if (input.payment?.kind === 'payment_link') {
           await this.saveLinkPayment(await this.ownedOrder(orderId), input.payment, null, { requestId }, token);
           usedLinkToken = !!token;
@@ -921,15 +1014,17 @@ export class OrderStore {
         history, financialState: protection };
     });
   }
-  async updateOrder(id: string, revision: number, input: OrderWriteInput, options: LinkCommitOptions = {}) {
+  async updateOrder(id: string, revision: number, input: OrderWriteInput, options: OrderEditOptions = {}) {
     assertLegacyCurrency(input); return this.updateOrderCore(id,revision,input,options);
   }
-  async updateCurrencyOrder(id: string, revision: number, value: CurrencyOrderInput, options: LinkCommitOptions = {}) {
+  async updateCurrencyOrder(id: string, revision: number, value: CurrencyOrderInput, options: OrderEditOptions = {}) {
     const captured=captureCurrencyInput(value); return this.updateOrderCore(id,revision,captured.input,options,captured);
   }
-  private async updateOrderCore(id: string, revision: number, input: OrderWriteInput, options: LinkCommitOptions, currencyInput?: CurrencyOrderInput) {
+  private async updateOrderCore(id: string, revision: number, input: OrderWriteInput, options: OrderEditOptions, currencyInput?: CurrencyOrderInput) {
     input = copyOrderWriteInput(input);
     const token = options.paymentLinkConfirmationToken;
+    const confirmation = options.arrivalConfirmation && { settingsRevision:options.arrivalConfirmation.settingsRevision,
+      resets:options.arrivalConfirmation.resets.map(row => ({ ...row })) };
     let linkWrite = input?.payment?.kind === 'payment_link';
     return this.enqueue(async () => {
       await this.atomic(async () => {
@@ -938,6 +1033,7 @@ export class OrderStore {
         const protection = await this.orderFinancialState(old);
         if (protection === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
         if (!editable(old, protection)) throw new DomainError('locked', '此訂單金額及對外資料已鎖定，不能覆寫。');
+        if (await hasManagement(this.db)) await assertOrderEvidence(this.db,old);
         const context=currencyContext(old);
         if(!currencyInput) assertHkdRecord(old);
         else if(currencyInput.currency!==context.currency || currencyInput.minorUnitDigits!==context.minorUnitDigits) throw currencyError();
@@ -950,8 +1046,7 @@ export class OrderStore {
         else if (token) throw linkError();
         await this.db.run(`UPDATE orders SET buyer_identifier=?,shipping_method=?,subtotal_cents=?,discount_cents=?,shipping_cents=?,total_cents=?,note=?,updated_at=?,revision=revision+1 WHERE id=?`,
           [v.buyer, v.shippingMethod, v.subtotal, v.discount, v.shipping, v.total, v.note, this.now(), id]);
-        await this.db.run('DELETE FROM order_items WHERE order_id=?', [id]);
-        await this.insertItems(id, old.shop_id, v);
+        await reconcileItems(this.db,old,input.items,v.items,this.newId,this.now(),confirmation);
         if (selected?.kind !== 'payment_link') await this.saveOrderPayment(id, old.shop_id, input.payment?.kind === 'payment_link' ? undefined : input.payment);
       });
       this.consumeLinkToken(token); this.emit();

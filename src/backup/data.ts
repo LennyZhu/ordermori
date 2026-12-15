@@ -1,3 +1,5 @@
+import { arrivalStatuses, validInternalNote } from '../data/orderManagement.ts';
+import { ARRIVAL_MIGRATION } from '../data/arrivalMigration.ts';
 import { currencyContext, assertPaymentCurrency, captureCurrencyDraft, evaluateCurrencyOrder, supportedCurrency } from '../domain/currencyOrder.ts';
 import { moneyFromMinor, moneyInputText } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
@@ -23,7 +25,9 @@ import { FINANCIAL_LOCK_MIGRATION } from '../data/financialLockMigration.ts';
 import { appendFinancialLedger, FINANCIAL_LEDGER_TABLES, financialConflict, mergeFinancialLedger, validateFinancialLedger, webFinancialDigest } from '../data/financialLockLedger.ts';
 import type { FinancialLedger } from '../data/financialLockLedger.ts';
 
-export const TABLES = ['shops', 'app_state', 'orders', 'order_items', 'drafts', 'status_history', 'creation_ledger', 'payment_assets', 'payment_methods', 'shop_payment_defaults', 'order_payment_snapshots', 'notice_preferences', 'notice_files', 'backup_state', 'restore_receipts', 'catalog_products', 'quota_state', 'quota_events'] as const;
+export const BASE_TABLES = ['shops', 'app_state', 'orders', 'order_items', 'drafts', 'status_history', 'creation_ledger', 'payment_assets', 'payment_methods', 'shop_payment_defaults', 'order_payment_snapshots', 'notice_preferences', 'notice_files', 'backup_state', 'restore_receipts', 'catalog_products', 'quota_state', 'quota_events'] as const;
+const MANAGEMENT_TABLES = ['order_item_arrivals','order_internal_notes','shop_arrival_settings'] as const;
+export const TABLES = [...BASE_TABLES,...MANAGEMENT_TABLES] as const;
 export type Table = typeof TABLES[number];
 export type Row = Record<string, string | number | null>;
 export type BackupData = Record<Table, Row[]> & Partial<FinancialLedger>;
@@ -131,7 +135,10 @@ export async function readBackupData(db: DatabasePort, sha256: PaymentLinkSha256
   if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok' || (await db.all('PRAGMA foreign_key_check')).length) failBackup('備份 SQLite 完整性或關聯校驗失敗。');
   const data = {} as BackupData; let rows = 0;
   const version = (await db.first<{ user_version: number }>('PRAGMA user_version'))!.user_version;
-  const tables = version >= FINANCIAL_LOCK_MIGRATION.version ? [...TABLES, ...FINANCIAL_LEDGER_TABLES] : TABLES;
+  const tables: (Table | keyof FinancialLedger)[] = [...BASE_TABLES];
+  if (version >= FINANCIAL_LOCK_MIGRATION.version) tables.push(...FINANCIAL_LEDGER_TABLES);
+  if (version >= ARRIVAL_MIGRATION.version) tables.push(...MANAGEMENT_TABLES);
+  else for (const name of MANAGEMENT_TABLES) data[name] = [];
   for (const table of tables) {
     const count = await db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table}`);
     rows += count!.n; if (rows > LIMITS.rows) failBackup('備份記錄超出目前可安全還原的上限。');
@@ -168,12 +175,46 @@ export async function validateDataAsync(data: BackupData, sha256: PaymentLinkSha
     return failBackup('備份收款快照不一致。');
   }
 }
+function validateManagement(data: BackupData) {
+  const orders = new Set(data.orders.map(row => row.id));
+  const items = new Map(data.order_items.map(row => [row.id,row.order_id]));
+  for (const table of MANAGEMENT_TABLES) {
+    const seen = new Set<string>();
+    if (!Array.isArray(data[table])) failBackup('備份缺少到貨或內部備註資料。');
+    for (const row of data[table]) {
+      const keys = ['shop_id','revision','updated_at'];
+      let key = row.shop_id;
+      if (table === 'order_item_arrivals') {
+        keys.push('order_id','item_id','status');
+        key = row.item_id;
+        if (!orders.has(row.order_id) || items.get(key) !== row.order_id || !arrivalStatuses.some(s => s === row.status))
+          failBackup('備份商品到貨資料無效。');
+      } else if (table === 'order_internal_notes') {
+        keys.push('order_id','content');
+        key = row.order_id;
+        if (!orders.has(key) || !validInternalNote(row.content)) failBackup('備份內部備註無效。');
+      } else {
+        keys.push('enabled');
+        if (row.enabled !== 0 && row.enabled !== 1) failBackup('備份到貨設定無效。');
+      }
+      exactKeys(row,keys);
+      if (typeof key !== 'string' || !key) return failBackup('備份到貨或內部備註資料不一致。');
+      if (seen.has(key) || row.shop_id !== data.shops[0].id ||
+          typeof row.revision !== 'number' || !Number.isSafeInteger(row.revision) || row.revision < 1 ||
+          typeof row.updated_at !== 'string' || row.updated_at.length > 64 || !Number.isFinite(Date.parse(row.updated_at)))
+        failBackup('備份到貨或內部備註資料不一致。');
+      seen.add(key);
+    }
+  }
+}
+
 function validateStructure(data: BackupData): BackupSummary {
   if (data.shops.length !== 1 || data.app_state.length !== 1 || data.backup_state.length !== 1) failBackup('只支援完整的單店舖本機檔案。');
   const state = data.app_state[0], shop = data.shops[0];
   exactKeys(state, ['id','profile_id','active_shop_id','locale','created_count','order_number_seq']);
   if (state.id !== 1 || state.active_shop_id !== shop.id || typeof state.profile_id !== 'string' || !state.profile_id || data.backup_state[0].id !== 1 || (data.backup_state[0].media_generation !== '' && !/^[a-f0-9-]{36}$/.test(String(data.backup_state[0].media_generation)))) failBackup('備份檔案設定無效。');
-  for (const table of TABLES) for (const row of data[table]) if ('shop_id' in row && row.shop_id !== shop.id) failBackup('備份含不一致的店舖歸屬。');
+  for (const table of BASE_TABLES) for (const row of data[table]) if ('shop_id' in row && row.shop_id !== shop.id) failBackup('備份含不一致的店舖歸屬。');
+  validateManagement(data);
   validateFinancialLocks(data.orders, data.status_history);
   const allocated = data.creation_ledger.map(r => Number(r.allocated_number)).sort((a,b) => a-b);
   const newSince = (sequence: number) => {
@@ -318,8 +359,11 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
     const triggers = (await objects(db)).filter(o => o.type === 'trigger' && !FINANCIAL_LEDGER_TABLES.some(table => table === o.tbl_name));
     await db.exec('PRAGMA defer_foreign_keys=ON;');
     for (const t of triggers) { if (!/^[a-z_]+$/.test(t.name)) failBackup('本機觸發器名稱無效。'); await db.exec(`DROP TRIGGER ${t.name}`); }
-    for (const table of [...TABLES].reverse()) await db.exec(`DELETE FROM ${table}`);
-    for (const table of TABLES) for (const row of data[table]) {
+    const writable = await db.first<{user_version:number}>('PRAGMA user_version');
+    const replaceTables = writable!.user_version >= ARRIVAL_MIGRATION.version ? TABLES : BASE_TABLES;
+    if (replaceTables === BASE_TABLES && MANAGEMENT_TABLES.some(table => data[table].length)) failBackup('請更新 App 後再還原。');
+    for (const table of [...replaceTables].reverse()) await db.exec(`DELETE FROM ${table}`);
+    for (const table of replaceTables) for (const row of data[table]) {
       const columns = Object.keys(row); if (columns.some(c => !/^[a-z_][a-z0-9_]*$/.test(c))) failBackup('備份欄位名稱無效。');
       await db.run(`INSERT INTO ${table}(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, columns.map(c => row[c]));
     }

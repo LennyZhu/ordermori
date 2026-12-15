@@ -168,3 +168,29 @@ export async function recordFinancialEvidence(db: DatabasePort, order: Row, migr
     { financial_locks: [next.lock], financial_lock_events: next.events });
   await appendFinancialLedger(db, append);
 }
+
+// Check only the target order, including permanent evidence retained across restores.
+// Unlike recordFinancialEvidence this path never appends or repairs anything.
+export async function assertOrderEvidence(db: DatabasePort, order: Order) {
+  const rows = (table: string) => db.all<Row>(`SELECT * FROM ${table} WHERE order_id=? ORDER BY rowid`, [order.id]);
+  const locks = await db.all<Row>('SELECT * FROM financial_locks WHERE order_id=? OR request_id=?', [order.id, order.creation_request_id]);
+  const events = await db.all<Row>('SELECT * FROM financial_lock_events WHERE request_id=? ORDER BY position', [order.creation_request_id]);
+  const history = await rows('status_history');
+  const deny = (): never => { throw new DomainError('locked', financialProtectionMessage); };
+  if (!locks.length && !events.length) {
+    if (financialState(order, history.filter(r => r.axis === 'payment') as unknown as History[]) !== 'never_paid') deny();
+    return;
+  }
+  const payment = await rows('order_payment_snapshots');
+  const assets = await db.all<Row>('SELECT * FROM payment_assets WHERE id=?', [payment[0]?.qr_asset_id ?? null]);
+  try {
+    await validateFinancialLedger({
+      orders: [{ ...order }], status_history: history, order_items: await rows('order_items'),
+      financial_locks: locks, financial_lock_events: events, order_payment_snapshots: payment,
+      payment_assets: assets, notice_preferences: await rows('notice_preferences'),
+    }, db.sha256 ?? webFinancialDigest, deny);
+  } catch (error) {
+    if (error instanceof DomainError) deny();
+    throw error;
+  }
+}

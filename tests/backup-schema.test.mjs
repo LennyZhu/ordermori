@@ -12,7 +12,7 @@ import { OrderStore } from '../src/data/store.ts';
 import { MIGRATIONS, SCHEMA_VERSION } from '../src/data/migrations.ts';
 import { blankInput } from '../src/domain/model.ts';
 import { emptyPayment, snapshotOf } from '../src/domain/payment.ts';
-import { checkSchema, migrateInspected, readBackupData, replaceData, TABLES, validateData } from '../src/backup/data.ts';
+import { checkSchema, migrateInspected, readBackupData, replaceData, BASE_TABLES as TABLES, validateData } from '../src/backup/data.ts';
 import { fixture, DATE } from './helpers/notice-bilingual.mjs';
 import { buildNotice, noticeSourceKey } from '../src/domain/notice.ts';
 import { schemaDifferences } from '../src/backup/schemaDiagnostics.ts';
