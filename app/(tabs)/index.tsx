@@ -86,17 +86,11 @@ export default function OrdersScreen() {
         <View style={[h.header, expandedHeader && h.expandedHeader]}>
           <View style={[h.identity, expandedHeader && h.expandedIdentity]}>
             <Text accessibilityRole="header" style={e.pageTitle} numberOfLines={expandedHeader ? undefined : 2} ellipsizeMode="tail">
-              {data?.shop.name.trim() || tr("我的店舖")}
+              {t('orders')}
             </Text>
-
           </View>
           <View style={[h.primaryAction, expandedHeader && h.expandedAction]}><ActionButton title={t('newOrder')} icon="add" disabled={!data} onPress={create} /></View>
         </View>
-        <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
-          <TextAction title={tr('客戶管理')} icon="people-outline" onPress={()=>router.push('/customers')}/>
-          <TextAction title={tr('經營概況')} icon="stats-chart-outline" onPress={()=>router.push('/business')}/>
-        </View>
-        {data && !data.shop.name.trim() && <View style={{ alignSelf: 'flex-start' }}><TextAction title={tr("設定店舖名稱")} icon="create-outline" onPress={() => router.push('/shop')} /></View>}
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={tr`待付款 ${data?.unpaid ?? tr("讀取中")}，查看訂單`} disabled={!data} onPress={() => setFilter('unpaid')}
             style={({ pressed }) => [h.metric, fontScale > 1.3 && h.expandedMetric, pressed && e.pressed]}>
@@ -107,26 +101,28 @@ export default function OrdersScreen() {
             <Text style={[e.caption, { flexShrink: 1 }]}>{tr`待發貨／交付`}</Text><Text style={h.metricValue}>{data ? data.fulfillment : '—'}</Text>
           </Pressable>
         </View>
-        <CompactField accessibilityLabel={t('search')} placeholder={t('search')} value={search} onChangeText={setSearch}
-          autoCapitalize="none" autoCorrect={false} returnKeyType="search" leading={<Ionicons name="search-outline" size={18} color={color.muted} />}
-          trailing={search ? <Pressable accessibilityRole="button" accessibilityLabel={tr("清除搜尋")} onPress={() => setSearch('')} style={e.iconButton}><Ionicons name="close-circle" size={18} color={color.muted} /></Pressable> : undefined} />
-        <View style={[e.row,{gap:4}]}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-            style={[h.filters,{flex:1}]} contentContainerStyle={h.filterContent}>
-            {filters.map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: filter === value }} onPress={() => setFilter(value)}
-              style={({ pressed }) => [h.filter, filter === value && { backgroundColor: color.ink }, pressed && e.pressed]}>
-              <Text style={[e.actionText, { color: filter === value ? color.surface : color.muted }]}>{t(value)}</Text>
-            </Pressable>)}
-          </ScrollView>
+        <View style={[e.row,{gap:8},expandedHeader&&{flexDirection:'column',alignItems:'stretch'}]}>
+          <View style={{flex:expandedHeader?undefined:1,minWidth:0}}>
+            <CompactField accessibilityLabel={t('search')} placeholder={t('search')} value={search} onChangeText={setSearch}
+              autoCapitalize="none" autoCorrect={false} returnKeyType="search" leading={<Ionicons name="search-outline" size={18} color={color.muted} />}
+              trailing={search ? <Pressable accessibilityRole="button" accessibilityLabel={tr("清除搜尋")} onPress={() => setSearch('')} style={e.iconButton}><Ionicons name="close-circle" size={18} color={color.muted} /></Pressable> : undefined} />
+          </View>
           {summaries && <Pressable accessibilityRole="button" accessibilityLabel={tr('到貨篩選')}
             accessibilityValue={{text:arrivalFilterLabel(arrivalFilter)}} accessibilityState={{selected:arrivalFilter!=='all'}}
-            onPress={chooseArrivalFilter} style={({pressed})=>[h.arrivalFilter,arrivalFilter!=='all' && {backgroundColor:color.ink},pressed && e.pressed]}>
+            onPress={chooseArrivalFilter} style={({pressed})=>[h.arrivalFilter,expandedHeader&&{maxWidth:'100%',alignSelf:'flex-start'},arrivalFilter!=='all' && {backgroundColor:color.ink},pressed && e.pressed]}>
             <Ionicons name="options-outline" size={16} color={arrivalFilter==='all'?color.ink:color.surface} />
             <Text style={[e.actionText,{flexShrink:1},arrivalFilter!=='all' && {color:color.surface}]}>
               {arrivalFilter==='all' ? tr('到貨') : arrivalFilterLabel(arrivalFilter)}
             </Text>
           </Pressable>}
         </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+          style={h.filters} contentContainerStyle={h.filterContent}>
+          {filters.map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: filter === value }} onPress={() => setFilter(value)}
+            style={({ pressed }) => [h.filter, filter === value && { backgroundColor: color.ink }, pressed && e.pressed]}>
+            <Text style={[e.actionText, { color: filter === value ? color.surface : color.muted }]}>{t(value)}</Text>
+          </Pressable>)}
+        </ScrollView>
         {data && resumeDraft && <Pressable accessibilityRole="button" onPress={() => router.push('/order/new')} style={({ pressed }) => [h.draft, pressed && e.pressed]}>
           <Ionicons name="document-text-outline" size={19} color={color.ink} /><View style={{ flex: 1 }}><Text style={e.fieldLabel}>{tr`繼續未完成的訂單`}</Text><Text style={e.caption}>{tr`已暫存 · 不佔 Free 額度`}</Text></View><Ionicons name="chevron-forward" size={15} color={color.muted} />
         </Pressable>}
@@ -144,7 +140,7 @@ export default function OrdersScreen() {
           borderBottomLeftRadius: index === visibleOrders.length - 1 ? 14 : 0, borderBottomRightRadius: index === visibleOrders.length - 1 ? 14 : 0 }]}>
         <View style={[e.row, { alignItems: 'flex-start' }]}><Text style={[e.body, { flex: 1, minWidth: 0, fontWeight: '500' }]}>{item.buyer_identifier}</Text>
           <Text style={[e.numeric, { fontSize: 16, fontWeight: '600', maxWidth: '50%' }]}>{orderMoney(item.total_cents,item.currency)}</Text></View>
-        <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}</Text><OrderStates order={item} />
+        <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}</Text><OrderStates order={item} compact />
         {summaries?.has(item.id) && <Text style={[e.caption,!!summaries.get(item.id)?.out_of_stock && {color:color.error}]}>
           {progress(summaries.get(item.id))}
         </Text>}
@@ -153,7 +149,6 @@ export default function OrdersScreen() {
       ListEmptyComponent={loading ? <View style={h.empty}><ActivityIndicator color={color.ink} /><Text style={e.caption}>{tr`正在讀取訂單…`}</Text></View> : error ? <View /> : <View style={h.empty}>
         <View style={h.emptySymbol} accessibilityElementsHidden><Ionicons name={filtering ? 'search-outline' : 'receipt-outline'} size={30} color={color.muted} /></View>
         <Text accessibilityRole="header" style={e.sectionTitle}>{filtering ? tr("沒有符合的訂單") : tr("從第一張訂單開始")}</Text>
-        <Text style={h.emptyBody}>{filtering ? tr("試試其他買家、編號或篩選條件。") : tr("把買家與商品整理成訂單，\n在這裡輕鬆跟進收款與交付。")}</Text>
         {filtering ? <TextAction title={tr("清除搜尋及篩選")} icon="refresh-outline" onPress={() => { setSearch(''); setFilter('all'); setArrivalFilter('all'); }} /> :
           <Text style={e.caption}>{tr`點按右上方「新增訂單」開始。`}</Text>}
       </View>}
@@ -180,5 +175,4 @@ const h = StyleSheet.create({
   orderRow: { backgroundColor: color.surface, paddingHorizontal: 14, paddingVertical: 12, gap: 6 },
   empty: { backgroundColor: color.surface, borderRadius: 14, alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 28 },
   emptySymbol: { width: 58, height: 64, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: color.line, borderRadius: 12, backgroundColor: color.bg, marginBottom: 4 },
-  emptyBody: { fontSize: 14, lineHeight: 22, color: color.muted, textAlign: 'center', maxWidth: 260 },
 });

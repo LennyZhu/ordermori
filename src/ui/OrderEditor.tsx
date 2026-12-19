@@ -7,7 +7,7 @@ import { currencyOrderInput, currencyOrderToInput, draftCurrencyChangeNeedsConfi
 import { getCurrencyDefinition } from '../domain/staged/currency';
 import type { CurrencyCode } from '../domain/staged/currency';
 import { CurrencyChoices } from './CurrencyChoices';
-import { currencyName, orderMoney } from './currencyPresentation';
+import { compactMoney, currencyName, orderMoney } from './currencyPresentation';
 import { tr, trMessage } from "../i18n";
 import { useLanguage } from "../i18n/react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -430,10 +430,10 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         </View>{isNew&&<Ionicons name="chevron-forward" size={16} color={color.muted} accessible={false}/>}
       </Pressable>
       <View style={f.section} onLayout={(event) => { sectionPositions.current.buyer = event.nativeEvent.layout.y; }}>
-        <SectionHeading title={tr("買家資料")} right={isNew && <TextAction title={tr('選擇客戶')} icon="people-outline"
+        <SectionHeading title={tr("買家資料")} right={isNew && <TextAction title={customer.current?tr('更換客戶'):tr('選擇客戶')} icon="people-outline"
           disabled={busy || preparingReview} onPress={()=>{Keyboard.dismiss();setCustomerOpen(true);}}/>}/>
         {isNew && customer.current && <View style={e.row}>
-          <Text style={[e.caption,{flex:1}]}>{tr`已關聯：${customer.current.name}`}</Text>
+          <Text style={[e.caption,{flex:1}]}>{form.buyer.trim()===customer.current.name?tr('已關聯客戶'):tr`已關聯：${customer.current.name}`}</Text>
           <TextAction title={tr('解除關聯')} disabled={busy || preparingReview} onPress={()=>{
             setBalance(null);setCreditText('');customer.current=null; change({...form},'buyer');
           }}/>
@@ -522,26 +522,30 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         </View>
       </View>
       <View style={f.section} onLayout={event => { sectionPositions.current.payment = event.nativeEvent.layout.y; }}>
-        {linked && <>
+        {linked && <View style={[e.surface,e.inset,{gap:6}]}>
           <SectionHeading title={tr('預付款抵扣')} right={<TextAction title={tr('重新讀取結餘')} disabled={busy||preparingReview} onPress={()=>{changeCredit('');setBalance(null);reloadBalance(n=>n+1);}}/>}/>
           {account && <>
             <View style={e.rowWrap}>
-              <Text style={[e.body,{flex:1}]}>{tr`可用結餘 ${orderMoney(account.balance,currency,true)}`}</Text>
-              <TextAction title={tr('使用上限')} disabled={busy||preparingReview||!maximum}
-                onPress={()=>changeCredit(moneyInputText(moneyFromMinor(currency,maximum)))}/>
+              <Text style={[e.body,{flex:1}]}>{tr`可用結餘 ${compactMoney(account.balance,currency)}`}</Text>
+              {(account.balance>0 || !!creditText) && <TextAction title={tr('使用上限')} disabled={busy||preparingReview||!maximum}
+                onPress={()=>changeCredit(moneyInputText(moneyFromMinor(currency,maximum)))}/>}
             </View>
-            <CompactField ref={ref=>{inputs.current.credit=ref;}} label={tr('抵扣金額（選填）')} keyboardType={amountKeyboard}
+            {(account.balance>0 || !!creditText) && <CompactField ref={ref=>{inputs.current.credit=ref;}} label={tr('抵扣金額（選填）')} keyboardType={amountKeyboard}
               editable={!busy && !preparingReview} value={creditText} onChangeText={changeCredit}
               onFocus={()=>revealInput('credit')} onBlur={()=>releaseInput('credit')}
-              error={invalidCredit?tr('請重新核對客戶、可用結餘及抵扣金額。'):undefined}/>
+              leading={<Text style={e.caption}>{symbol}</Text>} placeholder={minorUnitDigits?'0.00':'0'}
+              error={invalidCredit?tr('請重新核對客戶、可用結餘及抵扣金額。'):undefined}/>}
             {prepaid>0 && <>
-              <Text style={e.caption}>{tr('抵扣後結餘')} {orderMoney(account.balance-prepaid,currency,true)}</Text>
-              <Text style={e.numeric}>{tr('尚需支付')} {orderMoney(total!-prepaid,currency,true)}</Text>
+              <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
+                <Text style={e.caption}>{tr('抵扣後結餘')} {compactMoney(account.balance-prepaid,currency)}</Text>
+                <Text style={e.fieldLabel}>{tr('尚需支付')} {compactMoney(total!-prepaid,currency)}</Text>
+              </View>
+              {full && <Text style={[e.fieldLabel,{color:color.green}]}>{tr('儲存後以預付款全額結清')}</Text>}
+              <Text style={e.caption}>{tr('正式儲存訂單才扣減結餘。草稿不保留抵扣金額。')}</Text>
             </>}
-            <Text style={e.caption}>{tr('正式儲存訂單才扣減結餘。草稿不保留抵扣金額。')}</Text>
           </>}
-        </>}
-        {full?<Text style={e.body}>{tr('預付款全額結清')}</Text>:<>
+        </View>}
+        {!full && <>
         <OrderPaymentSection currency={currency} value={form.payment} disabled={busy} onChange={(payment) => change({ ...form, payment, paymentChosen: true }, 'payment')} />
         {link && <>
           {!!link.accountName && <Text style={e.body}>{link.accountName}</Text>}
@@ -563,15 +567,16 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
           error={fields.note} placeholder={tr("例如：顏色、尺寸或交付安排")} onFocus={() => revealInput('note')} onBlur={() => releaseInput('note')} onChangeText={(value) => change({ ...form, note: value }, 'note')} />
         {!!form.note && <Text style={[e.caption, { textAlign: 'right' }]}>{countChars(form.note)} / 500</Text>}
       </View>
-      <View style={{ gap: 4 }}><Text style={e.caption}>{tr`${isNew ? tr("儲存成功才計入 Free 額度。") : tr("儲存修改不會建立新單或再扣額度。")}本頁不代表已收款。`}</Text>
+      <View style={{ gap: 4 }}><Text style={e.caption}>{full?tr("儲存成功才計入 Free 額度。"):tr`${isNew ? tr("儲存成功才計入 Free 額度。") : tr("儲存修改不會建立新單或再扣額度。")}本頁不代表已收款。`}</Text>
         {isNew && <View style={{ alignSelf: 'center' }}><TextAction title={tr("捨棄草稿")} danger disabled={busy} onPress={discard} /></View>}
       </View>
     </ScrollView>
     <View style={[f.footer, { paddingBottom: keyboardVisible ? 6 : Math.max(insets.bottom, 12) }]}>
       {!!fields.total && <Text accessibilityRole="alert" style={e.error}>{trMessage(fields.total)}</Text>}
       <View style={[f.footerRow, !keyboardVisible && expandedFields && { flexDirection: 'column', alignItems: 'stretch' }]}>
-        <View style={{ flex: keyboardVisible || !expandedFields ? 1 : undefined, minWidth: 0, gap: 2 }}><Text style={e.caption}>{prepaid?tr('訂單總額'):tr`應付總額`}</Text>
-          <Text style={[e.numeric, f.footerTotal, { textAlign: 'left', fontSize: total === null || keyboardVisible ? 16 : 23 }]}>{total === null ? tr("待填寫有效金額") : orderMoney(total,currency)}</Text></View>
+        <View style={{ flex: keyboardVisible || !expandedFields ? 1 : undefined, minWidth: 0, gap: 2 }}>{prepaid>0 && total!==null && <Text style={e.caption}>{tr('訂單總額')} {orderMoney(total,currency)}</Text>}
+          <Text style={e.caption}>{prepaid?tr('尚需支付'):tr`應付總額`}</Text>
+          <Text style={[e.numeric, f.footerTotal, { textAlign: 'left', fontSize: total === null || keyboardVisible ? 16 : 23 }]}>{total === null ? tr("待填寫有效金額") : orderMoney(total-prepaid,currency)}</Text></View>
         {keyboardVisible ? <TextAction title={tr("完成輸入")} onPress={Keyboard.dismiss} /> :
           <View style={{ maxWidth: '100%' }}><ActionButton title={isNew ? tr("儲存訂單") : tr("儲存修改")} icon="document-text-outline" busy={busy} disabled={invalidCredit || preparingReview || reviewState.phase === 'preparing' || reviewState.phase === 'confirming'} onPress={() => { void save(); }} /></View>}
       </View>

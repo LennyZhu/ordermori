@@ -3,5 +3,5 @@ import { CustomerDirectory } from '../../src/ui/Customers';
 import { s } from '../../src/ui/common';
 
 export default function CustomersScreen() {
-  return <SafeAreaView edges={['left','right','bottom']} style={s.page}><CustomerDirectory/></SafeAreaView>;
+  return <SafeAreaView edges={['left','right','top']} style={s.page}><CustomerDirectory/></SafeAreaView>;
 }

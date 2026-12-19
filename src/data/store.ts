@@ -1,3 +1,4 @@
+import type { BusinessRange } from '../domain/businessDates.ts';
 import { COST_MIGRATION, overview, readCosts, writeCosts } from './costs.ts';
 import type { CostInput } from './costs.ts';
 import { CREDIT_MIGRATION, creditError, postCredit, readCredit, repairPreviewCreditSchema } from './orderCredit.ts';
@@ -197,6 +198,25 @@ export class OrderStore {
       const term=search.trim().toLowerCase();
       const rows=await this.db.all<Customer>('SELECT * FROM customers WHERE shop_id=? ORDER BY name COLLATE NOCASE,id',[shop]);
       return term ? rows.filter(row=>[row.name,row.contact,row.note].some(text=>text.toLowerCase().includes(term))) : rows;
+    });
+  }
+  async customerSummaries() {
+    return this.enqueue(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const counts=await this.db.all<{customer_id:string;count:number}>(`SELECT c.customer_id, COUNT(*) AS count
+        FROM order_customers c JOIN orders ON orders.id=c.order_id AND orders.shop_id=c.shop_id
+        WHERE c.shop_id=? AND ${visibleOrder('orders.id')} GROUP BY c.customer_id`,[shop]);
+      type Balance={customer_id:string;currency:CurrencyCode;balance:number};
+      const balances=await this.db.all<Balance>(`SELECT customer_id,currency,balance FROM prepayment_accounts
+        WHERE shop_id=? AND balance>0 ORDER BY currency`,[shop]);
+      const results=new Map<string,{count:number;balances:Balance[]}>();
+      for(const row of counts) results.set(row.customer_id,{count:row.count,balances:[]});
+      for(const row of balances) {
+        const summary=results.get(row.customer_id)??{count:0,balances:[]};
+        summary.balances.push(row);
+        results.set(row.customer_id,summary);
+      }
+      return results;
     });
   }
   async getCustomer(id:string) {
@@ -981,8 +1001,8 @@ export class OrderStore {
       return writeCosts(this.db,order,input,this.now());
     });
   }
-  async getBusinessOverview(currency:CurrencyCode,month:string) {
-    return this.enqueue(()=>this.atomic(async()=>overview(this.db,(await this.state()).active_shop_id,currency,month)));
+  async getBusinessOverview(currency:CurrencyCode,range:BusinessRange|string) {
+    return this.enqueue(()=>this.atomic(async()=>overview(this.db,(await this.state()).active_shop_id,currency,range,this.now())));
   }
   async getShopArrivalSettings() {
     return this.enqueue(async () => settings(this.db,(await this.state()).active_shop_id));

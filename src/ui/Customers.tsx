@@ -1,3 +1,4 @@
+import { orderMoney } from './currencyPresentation';
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, KeyboardAvoidingView, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -42,15 +43,18 @@ export function CustomerForm({customer,initialName='',close,saved}:{customer?:Cu
 export function CustomerDirectory({select,close,initialName}:{select?:(row:Customer)=>void;close?:()=>void;initialName?:string}) {
   useLanguage();
   const {store,version}=useApp(),router=useRouter();
+  const [summaries,setSummaries]=useState<Awaited<ReturnType<typeof store.customerSummaries>>>();
   const [rows,setRows]=useState<Customer[]|null>(null),[error,setError]=useState('');
   const [search,setSearch]=useState(''),[adding,setAdding]=useState(false);
   const [retry,setRetry]=useState(0);
+  const picking=!!select;
   useEffect(()=>{
     let active=true;
-    store.listCustomers(search).then(value=>{if(active){setRows(value);setError('');}})
+    Promise.all([store.listCustomers(search),picking?undefined:store.customerSummaries()])
+      .then(([value,stats])=>{if(active){setRows(value);setSummaries(stats);setError('');}})
       .catch(cause=>{if(active){setError(errorMessage(cause));setRows(null);}});
     return ()=>{active=false;};
-  },[store,version,search,retry]);
+  },[store,version,search,retry,picking]);
   function open(row:Customer) {
     if(select) select(row);
     else router.push({pathname:'/customers/[id]',params:{id:row.id}});
@@ -61,20 +65,28 @@ export function CustomerDirectory({select,close,initialName}:{select?:(row:Custo
     contentContainerStyle={[e.content,{gap:10}]}
     ListHeaderComponent={<View style={{gap:12}}>
       {close && <SectionHeading title={tr('選擇客戶')} right={<TextAction title={tr('取消')} onPress={close}/>}/>}
+      {!close && <View style={e.rowWrap}><Text accessibilityRole="header" style={[e.pageTitle,{flexGrow:1}]}>{tr('客戶')}</Text>
+        <ActionButton title={tr('新增客戶')} icon="add" onPress={()=>setAdding(true)}/></View>}
       <CompactField accessibilityLabel={tr('搜尋客戶')} placeholder={tr('搜尋姓名、聯絡資料或備註')} value={search}
         onChangeText={setSearch} autoCorrect={false} leading={<Ionicons name="search-outline" size={18} color={color.muted}/>}/>
-      <View style={e.row}><Text style={[e.caption,{flex:1}]}>{rows && tr`${rows.length} 位客戶`}</Text>
-        <TextAction title={tr('新增客戶')} icon="person-add-outline" onPress={()=>setAdding(true)}/></View>
+      {(close||!!search.trim()) && <View style={e.row}><Text style={[e.caption,{flex:1}]}>{rows && tr`${rows.length} 位客戶`}</Text>
+        {close && <TextAction title={tr('新增客戶')} icon="person-add-outline" onPress={()=>setAdding(true)}/>}</View>}
       {!!error && <ErrorNotice message={trMessage(error)} retry={()=>setRetry(v=>v+1)}/>}
     </View>}
-    ListEmptyComponent={rows ? <Text style={e.body}>{search.trim()?tr('找不到符合的客戶。'):tr('新增客戶後，開單時便可直接選用。')}</Text> : undefined}
-    renderItem={({item})=><Pressable accessibilityRole="button" onPress={()=>open(item)}
-      style={({pressed})=>[e.surface,e.inset,e.row,pressed && e.pressed]}>
-      <Ionicons name="person-outline" size={20} color={color.muted}/>
-      <View style={{flex:1,gap:4}}><Text style={e.fieldLabel}>{item.name}</Text>
-        {!!item.contact && <Text style={e.caption} numberOfLines={2}>{item.contact}</Text>}</View>
+    ListEmptyComponent={rows ? <Text style={e.body}>{search.trim()?tr('找不到符合的客戶。'):tr('尚無客戶')}</Text> : undefined}
+    renderItem={({item})=>{
+      const stats=summaries?.get(item.id);
+      return <Pressable accessibilityRole="button" onPress={()=>open(item)}
+      style={({pressed})=>[e.row,{minHeight:48,paddingVertical:9,borderBottomWidth:1,borderColor:color.line},pressed && e.pressed]}>
+      <View style={{flex:1,gap:4}}><Text style={e.sectionTitle}>{item.name}</Text>
+        {!!item.contact && <Text style={e.caption} numberOfLines={2}>{item.contact}</Text>}
+        {!select && <Text style={e.caption}>{tr`${stats?.count??0} 張訂單`}</Text>}</View>
+      {!select && <View style={{maxWidth:'52%',alignItems:'flex-end'}}>
+        <Text style={e.caption}>{tr('可用預付款')}</Text>
+        {stats?.balances.length?stats.balances.map(b=><Text key={b.currency} style={e.numeric}>{orderMoney(b.balance,b.currency)}</Text>):<Text style={e.caption}>{tr('暫無結餘')}</Text>}
+      </View>}
       <Ionicons name="chevron-forward" size={16} color={color.muted}/>
-    </Pressable>}/>;
+    </Pressable>;}}/>;
 }
 
 export function CustomerPicker({name,close,select}:{name:string;close:()=>void;select:(row:Customer)=>void}) {

@@ -150,3 +150,21 @@ test('[140] name alone is sufficient and an unsaved picker change follows a curr
   await s.changeDraftCurrency(request,1,currencyOrderInput(reopened.input,'KRW'),'CNY',null);
   assert.equal((await s.openCurrencyDraft()).customerId,undefined);
 });
+
+test('[UI 140] directory counts visible orders by identity and keeps available balances separate',async t=>{
+  const f=await setup(t),s=f.store,c=await s.saveCustomer(profile);
+  const other=await s.saveCustomer({...profile,contact:'another'});
+  const {request,value}=await draft(s);
+  const id=await s.createCurrencyOrder(request,value,{customerId:c.id});
+  for(const currency of ['HKD','JPY']){
+    await s.recordPrepayment({customerId:c.id,shopId:c.shop_id,customerRevision:c.revision,currency,
+      revision:0,kind:'deposit',amount:'40',date:'2026-10-01',requestId:f.newId(),note:''});
+  }
+  const stats=await s.customerSummaries();
+  assert.equal(stats.has(other.id),false);
+  assert.equal(stats.get(c.id).count,1);
+  assert.deepEqual(stats.get(c.id).balances.map(b=>[b.currency,b.balance]),[['HKD',4000],['JPY',40]]);
+  await s.changeStatus(id,1,'cancel','');
+  await s.manageCancelledOrder(id,2,'remove');
+  assert.equal((await s.customerSummaries()).get(c.id).count,0);
+});

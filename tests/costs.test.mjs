@@ -200,3 +200,37 @@ test('[A4] backup rejects a valid item ID from a different order with no cost he
   data.order_item_costs[0].item_id=data.order_items.find(i=>i.order_id===other).id;
   await assert.rejects(validateDataAsync(data),{code:'cost'});
 });
+
+test('[UI 140] inclusive HK date ranges separate cross-year settlements, costs and refunds',async t=>{
+  const f=await setup(t),s=f.store,id=await order(f,{price:'100'});
+  await f.costs(id,2500,500);
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'correct_payment','error');
+  f.setTime('2026-12-31T15:59:59.999Z');
+  await s.changeStatus(id,3,'mark_paid','');
+  f.setTime('2026-12-31T16:00:00.000Z');
+  await s.changeStatus(id,4,'refund','returned');
+  const range=(start,end=start,code='HKD')=>s.getBusinessOverview(code,{start,end});
+  assert.equal((await range('2026-10-30')).settled,0);
+  const sale=await range('2026-12-31');
+  assert.deepEqual([sale.sales,sale.refund,sale.goods,sale.freight,sale.earnings],[10000,0,2500,500,7000]);
+  const refund=await range('2027-01-01');
+  assert.deepEqual([refund.settled,refund.refund,refund.goods,refund.freight,refund.earnings],[0,10000,0,0,-10000]);
+  const both=await range('2026-12-31','2027-01-01');
+  assert.equal(both.rows.length,1);
+  assert.equal(both.earnings,-3000);
+  assert.equal((await range('2026-12-31','2027-01-01','JPY')).rows.length,0);
+  await assert.rejects(range('2027-01-01','2026-12-31'));
+  await assert.rejects(range('2027-01-01','2027-01-02'));
+  await assert.rejects(range('2026-02-29'));
+});
+
+test('[UI 140] presets use Hong Kong today, leap days and year boundaries',async()=>{
+  const {businessRange,hongKongDay}=await import('../src/domain/businessDates.ts');
+  const today=hongKongDay(new Date('2024-02-29T16:00:00Z'));
+  assert.equal(today,'2024-03-01');
+  assert.deepEqual(businessRange('previous',today),{start:'2024-02-01',end:'2024-02-29'});
+  assert.deepEqual(businessRange('previous','2027-01-04'),{start:'2026-12-01',end:'2026-12-31'});
+  assert.deepEqual(businessRange('today','2027-01-04'),{start:'2027-01-04',end:'2027-01-04'});
+  assert.deepEqual(businessRange('month','2027-01-04'),{start:'2027-01-01',end:'2027-01-04'});
+});

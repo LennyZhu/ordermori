@@ -32,7 +32,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       },
     },
     'expo-crypto': { randomUUID:()=>crypto.randomUUID() },
-    'react-native': { ...native, Keyboard:{dismiss:()=>{}}, FlatList:'FlatList', ActivityIndicator:'ActivityIndicator',
+    'react-native': { ...native, AppState:{addEventListener:()=>({remove(){}})}, Keyboard:{dismiss:()=>{}}, FlatList:'FlatList', ActivityIndicator:'ActivityIndicator',
       ActionSheetIOS:{showActionSheetWithOptions:(...args)=>alerts.push(args)}, Alert: { alert: (...args) => alerts.push(args) }, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
       useWindowDimensions: () => ({ fontScale: 2 }), Linking: { openURL: async url => { opened.push(url); } } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ bottom: 34 }) },
@@ -46,7 +46,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ESNext, esModuleInterop: true },
     }).outputText);
     const exports = {};
-    runInNewContext(modules.get(file), { React, exports, require(name) {
+    runInNewContext(modules.get(file), { React, exports, setInterval:()=>0,clearInterval:()=>{}, require(name) {
       if (Object.hasOwn(platform, name)) return platform[name];
       if (name.endsWith('/i18n')) return i18n;
       if (name.endsWith('/i18n/react')) return { useLanguage: () => i18n.language, LanguageProvider: 'LanguageProvider' };
@@ -55,6 +55,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       if (name.endsWith('/usePro')) return { usePro: () => pro };
       if (name.endsWith('/proNative')) return { proEntitlements: changes?.entitlements };
       if (name.endsWith('/CurrencyChoices')) return {CurrencyChoices:'CurrencyChoices'};
+      if (name.endsWith('/Customers')) return load('src/ui/Customers.tsx');
       if (name.endsWith('/OrderCosts')) return load('src/ui/OrderCosts.tsx');
       if (name.endsWith('/OrderManagement')) return load('src/ui/OrderManagement.tsx');
       for (const component of ['OrderPaymentSection','ProductEditorModal','PaymentRequestActions']) {
@@ -62,7 +63,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       }
       if (name.endsWith('/common')) return { s: {}, dateText: String, shippingText:{}, statusText:{}, color: require('../src/ui/theme.ts').color, Loading: 'Loading', ErrorNotice: 'ErrorNotice' };
       const path = resolve(dirname(file), name);
-      return /(?:editorial|ShopPlanCard|PrivacyPolicyLink)$/.test(path) ? load(path + '.tsx') : require(path + '.ts');
+      return /(?:editorial|BusinessDates|ShopPlanCard|PrivacyPolicyLink)$/.test(path) ? load(path + '.tsx') : require(path + '.ts');
     } });
     return exports;
   };
@@ -195,7 +196,7 @@ test('[B2C page adapters] settings group order, language updates, unchanged chil
     const root = screen.mount(screen.load('app/_layout.tsx').default)();
     assert.equal(find(root, node => node.props.name === 'settings/index').props.options.title, locale === 'en' ? 'Settings' : '設定');
     const tabs = screen.mount(screen.load('app/(tabs)/_layout.tsx').default)();
-    assert.deepEqual(elements(tabs).filter(node => node.type === 'TabScreen').map(node => node.props.name), ['index', 'shop']);
+    assert.deepEqual(elements(tabs).filter(node => node.type === 'TabScreen').map(node => node.props.name), ['index', 'customers', 'business', 'shop']);
   }
 });
 
@@ -525,7 +526,7 @@ test('[131] cancelled order actions use bilingual confirmation sheets, allow bac
   await translations('zh-HK');
 });
 
-test('[140] order home opens customers and quick creation returns an explicit selection in both languages',async t=>{
+test('[140] customers tab replaces the home shortcut and quick creation returns an explicit selection in both languages',async t=>{
   const f=await fixture(),s=f.store;
   t.after(()=>f.db.close());
   for(const locale of ['zh-HK','en']){
@@ -534,8 +535,9 @@ test('[140] order home opens customers and quick creation returns an explicit se
     const home=screen.mount(screen.load('app/(tabs)/index.tsx').default);
     const list=find(home(),n=>n.type==='FlatList');
     const zh=locale==='zh-HK';
-    title(list.props.ListHeaderComponent,zh?'客戶管理':'Customers').props.onPress();
-    assert.equal(screen.paths[0],'/customers');
+    assert.ok(!elements(list.props.ListHeaderComponent).some(n=>n.props.title===(zh?'客戶管理':'Customers')));
+    const tabs=screen.mount(screen.load('app/(tabs)/_layout.tsx').default)();
+    assert.equal(find(tabs,n=>n.props.name==='customers').props.options.title,zh?'客戶':'Customers');
     const {CustomerDirectory,CustomerForm}=screen.load('src/ui/Customers.tsx');
     let selected;
     const picker=screen.mount(CustomerDirectory,{select:row=>{selected=row;},close:()=>{},initialName:'Buyer'});
@@ -565,6 +567,11 @@ test('[140 A2] bilingual prepayment review needs confirmation and double taps po
     const sheet=find(page(),n=>n.type.name==='PostingSheet'),form=screen.mount(sheet.type,sheet.props);
     find(form(),n=>n.props.keyboardType==='decimal-pad').props.onChangeText('12.34');
     find(form(),n=>n.props.maxLength===10).props.onChangeText('2026-10-01');
+    assert.match(content(form()),/HK\$12\.34/);
+    title(form(),zh?'前一天':'Prev day').props.onPress();
+    assert.equal(find(form(),n=>n.props.maxLength===10).props.value,'2026-09-30');
+    title(form(),zh?'後一天':'Next day').props.onPress();
+    assert.equal(find(form(),n=>n.props.maxLength===10).props.value,'2026-10-01');
     const review=()=>title(form(),zh?'核對交易':'Review transaction').props.onPress();
     review();
     const [,message,buttons]=alerts.pop();
@@ -590,22 +597,32 @@ test('[A4] overview navigation, month, currency and cost editor in both language
   const {order:row}=await s.getCurrencyOrder(id);
   for(const locale of ['zh-HK','en']){
     await translations(locale);
-    const screen=ui({store:s,changes:{version:0},pro:{hasPro:false}});
+    const alerts=[],screen=ui({alerts,store:s,changes:{version:0},pro:{hasPro:false}});
     const home=screen.mount(screen.load('app/(tabs)/index.tsx').default);
     const zh=locale==='zh-HK';
-    title(find(home(),n=>n.type==='FlatList').props.ListHeaderComponent,zh?'經營概況':'Business Overview').props.onPress();
-    assert.equal(screen.paths[0],'/business');
-    const business=screen.mount(screen.load('app/business.tsx').default);
+    const headerNodes=elements(find(home(),n=>n.type==='FlatList').props.ListHeaderComponent);
+    assert.ok(!headerNodes.some(n=>n.props.title===(zh?'經營概況':'Business Overview')));
+    const tabs=screen.mount(screen.load('app/(tabs)/_layout.tsx').default)();
+    assert.equal(find(tabs,n=>n.props.name==='business').props.options.title,zh?'經營':'Business');
+    const business=screen.mount(screen.load('app/(tabs)/business.tsx').default);
     const header=()=>find(business(),n=>n.type==='FlatList').props.ListHeaderComponent;
-    title(header(),zh?'上個月':'Previous').props.onPress();
-    assert.equal(title(header(),zh?'下個月':'Next').props.disabled,false);
-    find(header(),n=>n.type==='CurrencyChoices').props.onChange('JPY');
-    assert.equal(find(header(),n=>n.type==='CurrencyChoices').props.value,'JPY');
+    find(header(),n=>n.props.accessibilityLabel===(zh?'日期範圍':'Date range')).props.onPress();
+    const sheetDates=find(business(),n=>n.type.name==='BusinessDates');
+    const dates=screen.mount(sheetDates.type,sheetDates.props);
+    button(dates(),zh?'上月':'Last month').props.onPress();
+    button(dates(),zh?'自訂':'Custom').props.onPress();
+    assert.equal(title(dates(),zh?'下個月':'Next').props.disabled,false);
+    title(dates(),zh?'上個月':'Previous').props.onPress();
+    title(dates(),zh?'套用':'Apply').props.onPress();
+    title(header(),'HKD').props.onPress();
+    const [menu,select]=alerts.pop();
+    select(menu.options.indexOf('JPY'));
+    assert.ok(title(header(),'JPY'));
     const {OrderCosts}=screen.load('src/ui/OrderCosts.tsx');
-    const cost=screen.mount(OrderCosts,{order:row,valid:true});
+    const cost=screen.mount(OrderCosts,{order:row,valid:true,items:(await s.getCurrencyOrder(id)).items});
     cost();
     await s.getShopArrivalSettings(); await settle();
-    const edit=zh?'編輯成本':'Edit costs';
+    const edit=zh?'記錄成本':'Edit costs';
     const action=title(cost(),zh?'成本及利潤':'Costs & profit').props.right;
     assert.equal(action.props.title,edit);
     action.props.onPress();
@@ -659,4 +676,84 @@ test('[A5] conflicted backup offers cancellation but no override in either langu
   assert.equal(released.length,2);
   assert.deepEqual(calls,[]);
   await translations('zh-HK');
+});
+
+test('[UI 140] customer directory and profile expose balances and edit navigation',async t=>{
+  await translations('zh-HK');
+  const f=await fixture(),s=f.store;
+  t.after(()=>f.db.close());
+  const c=await s.saveCustomer({name:'Buyer'});
+  await s.recordPrepayment({customerId:c.id,shopId:c.shop_id,customerRevision:c.revision,currency:'HKD',
+    revision:0,kind:'deposit',amount:'31',date:'2026-10-01',requestId:f.newId(),note:''});
+  const screen=ui({store:s,changes:{version:0},orderId:c.id});
+  const list=screen.mount(screen.load('src/ui/Customers.tsx').CustomerDirectory,{});
+  list(); await s.getShopArrivalSettings(); await settle();
+  const row=list().props.renderItem({item:c});
+  assert.match(content(row),/HK\$31\.00/);
+  row.props.onPress();
+  assert.equal(screen.paths[0].params.id,c.id);
+  const profile=screen.mount(screen.load('app/customers/[id].tsx').default);
+  profile(); await s.getShopArrivalSettings(); await settle();
+  const header=find(profile(),n=>n.type==='FlatList').props.ListHeaderComponent;
+  assert.match(content(header),/HK\$31\.00/);
+  assert.doesNotMatch(content(header),/HKD · HK\$/);
+  const edit=find(profile(),n=>n.type==='StackScreen').props.options.headerRight();
+  assert.equal(edit.props.title,'編輯');
+  edit.props.onPress();
+  assert.ok(find(profile(),n=>n.type.name==='CustomerForm'));
+});
+
+test('[UI 140] missing cost filter excludes explicit zero costs and resets on currency change',async()=>{
+  await translations('zh-HK');
+  const store={getBusinessOverview:async(currency,range)=>({currency,range,sales:200,refund:0,net:200,
+    goods:null,freight:0,earnings:null,margin:null,incomplete:1,settled:2,excluded:0,
+    rows:[{id:'missing',earnings:null},{id:'zero-cost',earnings:100}]})};
+  const alerts=[],screen=ui({alerts,store,changes:{version:0}});
+  const render=screen.mount(screen.load('app/(tabs)/business.tsx').default);
+  const list=()=>find(render(),n=>n.type==='FlatList').props;
+  list(); await settle();
+  assert.equal(list().data.length,2);
+  button(list().ListHeaderComponent,'1 張訂單待補成本').props.onPress();
+  assert.deepEqual(list().data.map(row=>row.id),['missing']);
+  const row=list().renderItem({item:list().data[0]});
+  row.props.onPress();
+  assert.equal(screen.paths[0].params.id,'missing');
+  title(list().ListHeaderComponent,'HKD').props.onPress();
+  alerts.pop()[1](3);
+  list(); await settle();
+  assert.equal(list().data.length,2);
+});
+
+test('[UI FIX2] custom calendar constrains end dates and applies only after confirmation',async()=>{
+  await translations('zh-HK');
+  const screen=ui();
+  let saved;
+  const picker=screen.mount(screen.load('src/ui/BusinessDates.tsx').BusinessDates,{
+    today:'2027-01-02',selection:'month',close:()=>{},apply:value=>{saved=value;},
+  });
+  const day=date=>find(picker(),n=>n.props.accessibilityLabel===date);
+  button(picker(),'自訂').props.onPress();
+  assert.equal(day('2027-01-03').props.disabled,true);
+  title(picker(),'上個月').props.onPress();
+  day('2026-12-31').props.onPress();
+  assert.equal(day('2026-12-30').props.disabled,true);
+  assert.equal(day('2026-12-31').props.disabled,false);
+  title(picker(),'下個月').props.onPress();
+  day('2027-01-01').props.onPress();
+  assert.equal(saved,undefined);
+  title(picker(),'套用').props.onPress();
+  assert.equal(saved.start,'2026-12-31');
+  assert.equal(saved.end,'2027-01-01');
+});
+
+test('[UI FIX2] compact order statuses omit only active and retain cancellation',async()=>{
+  await translations('zh-HK');
+  const screen=ui();
+  const {OrderStates}=screen.load('src/ui/editorial.tsx');
+  const labels=(status,compact)=>elements(screen.mount(OrderStates,{compact,order:{
+    order_status:status,payment_status:'unpaid',fulfillment_status:'pending',
+  }})()).filter(n=>n.props.accessibilityLabel).map(n=>n.props.accessibilityLabel);
+  assert.equal(labels('active',false).length,3);
+  assert.deepEqual(labels('active',true),labels('active',false).slice(1));
+  assert.deepEqual(labels('cancelled',true),labels('cancelled',false));
 });

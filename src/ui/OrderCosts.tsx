@@ -3,39 +3,25 @@ import { KeyboardAvoidingView, Modal, ScrollView, Text, View } from 'react-nativ
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../AppProvider';
 import type { OrderStore } from '../data/store';
-import { lineCost, profit } from '../data/costs';
+import { lineCost } from '../data/costs';
 import type { CurrencyOrder } from '../domain/currencyOrder';
-import { errorMessage } from '../domain/model';
+import { errorMessage, type OrderItem } from '../domain/model';
 import type { CurrencyCode } from '../domain/staged/currency';
 import { getMinorUnitDigits } from '../domain/staged/currency';
 import { moneyFromMinor, moneyInputText, parseMoney } from '../domain/staged/money';
 import { tr, trMessage } from '../i18n';
 import { useLanguage } from '../i18n/react';
 import { ErrorNotice, s } from './common';
-import { orderMoney } from './currencyPresentation';
+import { compactMoney } from './currencyPresentation';
 import { ActionButton, AmountRow, CompactField, SectionHeading, TextAction, e } from './editorial';
 
 type Costs=Awaited<ReturnType<OrderStore['getOrderCosts']>>;
 export function signedAmount(value:number|null,currency:CurrencyCode) {
-  return value===null?'—':(value<0?'−':'')+orderMoney(Math.abs(value),currency);
+  return value===null?'—':(value<0?'−':'')+compactMoney(Math.abs(value),currency);
 }
 
-export function ProfitRows({data,estimate=false,hideProfit=false}:{data:ReturnType<typeof profit>&{currency:CurrencyCode};estimate?:boolean;hideProfit?:boolean}) {
-  const money=(n:number|null)=>signedAmount(n,data.currency);
-  return <>
-    <AmountRow label={tr('銷售額')} value={money(data.sales)}/>
-    <AmountRow label={tr('退款額')} value={money(data.refund)}/>
-    <AmountRow label={tr('淨銷售額')} value={money(data.net)}/>
-    <AmountRow label={tr('商品總成本')} value={money(data.goods)}/>
-    <AmountRow label={tr('實際運費成本')} value={money(data.freight)}/>
-    <View style={e.divider}/>
-    <AmountRow label={estimate?tr('預計利潤'):tr('訂單利潤')} value={hideProfit?'—':money(data.earnings)} total/>
-    <AmountRow label={tr('利潤率')} value={!hideProfit && data.margin!==null?data.margin.toFixed(2)+'%':'—'}/>
-    {data.earnings===null && <Text style={e.caption}>{tr('成本未完整記錄，暫不計算利潤。')}</Text>}
-  </>;
-}
-
-function CostEditor({data,close}:{data:Costs;close:()=>void}) {
+type Prices=Pick<OrderItem,'id'|'unit_price_cents'>[];
+function CostEditor({data,items,close}:{data:Costs;items:Prices;close:()=>void}) {
   const {store}=useApp(),code=data.currency;
   const initial=(value:number|null)=>value===null?'':moneyInputText(moneyFromMinor(code,value));
   const [inputs,setInputs]=useState(()=>[...data.items.map(i=>initial(i.unit)),initial(data.freight)]);
@@ -68,24 +54,37 @@ function CostEditor({data,close}:{data:Costs;close:()=>void}) {
   }
   return <Modal visible presentationStyle="pageSheet" animationType="slide" onRequestClose={()=>{if(!lock.current)close();}}>
     <SafeAreaView style={s.page}><KeyboardAvoidingView behavior="padding" style={{flex:1}}>
-      <ScrollView contentContainerStyle={e.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets={false}>
+      <ScrollView contentContainerStyle={[e.content,{gap:12}]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets={false}>
         <SectionHeading title={tr('編輯成本')} right={<TextAction title={tr('取消')} disabled={busy} onPress={close}/>}/>
         <Text style={e.caption}>{tr('留空代表未記錄。沒有成本請填 0。成本只供店主查看。')}</Text>
-        {data.items.map((item,i)=><View key={item.id} style={[e.surface,e.inset]}>
+        {data.items.map((item,i)=>{
+          const sale=items.find(row=>row.id===item.id);
+          return <View key={item.id} style={{gap:6}}>
+          <View style={e.divider}/>
           <Text style={e.fieldLabel}>{i+1}. {item.name} × {item.quantity}</Text>
-          {field(i,tr('單位成本'))}
-          <AmountRow label={tr('品項成本')} value={signedAmount(values[i]?.total??null,code)}/>
-        </View>)}
+          {sale && <Text style={e.caption}>{tr('銷售單價')} {signedAmount(sale.unit_price_cents,code)}</Text>}
+          <View style={e.rowWrap}>
+            <View style={{flexGrow:1,flexBasis:148}}>{field(i,tr('單位成本'))}</View>
+            <View style={{flexGrow:1,alignItems:'flex-end'}}>
+              <Text style={e.caption}>{tr('品項成本')}</Text>
+              <Text style={e.numeric}>{signedAmount(values[i]?.total??null,code)}</Text>
+            </View>
+          </View>
+        </View>;})}
+        <View style={e.divider}/>
         {field(data.items.length,tr('實際運費成本'))}
         <Text style={e.caption}>{tr('只填商家實際承擔的運費。向客戶收取的運費已計入銷售額。')}</Text>
+      </ScrollView>
+      <View style={{paddingHorizontal:20,paddingVertical:10,gap:6}}>
         {!!error && <ErrorNotice message={trMessage(error)}/>}
         <ActionButton title={tr('儲存成本')} busy={busy} disabled={values.includes(null)} onPress={save}/>
-      </ScrollView>
+      </View>
     </KeyboardAvoidingView></SafeAreaView>
   </Modal>;
 }
 
-export function OrderCosts({order,valid}:{order:CurrencyOrder;valid:boolean}) {
+export function OrderCosts({order,valid,items}:{order:CurrencyOrder;valid:boolean;items:Prices}) {
+  const [expanded,setExpanded]=useState(false);
   useLanguage();
   const {store,version}=useApp(),[data,setData]=useState<Costs|null>(null),[editing,setEditing]=useState<Costs|null>(null);
   const [error,setError]=useState(''),[retry,setRetry]=useState(0);
@@ -98,10 +97,28 @@ export function OrderCosts({order,valid}:{order:CurrencyOrder;valid:boolean}) {
   if(error) return <ErrorNotice message={trMessage(error)} retry={()=>setRetry(n=>n+1)}/>;
   if(!data||data.orderRevision!==order.revision) return null;
   const cancelled=order.order_status==='cancelled'&&order.payment_status==='unpaid';
-  return <View style={[e.surface,e.inset]}>
-    <SectionHeading title={tr('成本及利潤')} right={valid&&!cancelled?<TextAction title={tr('編輯成本')} onPress={()=>setEditing(data)}/>:undefined}/>
-    <ProfitRows data={data} estimate={order.payment_status==='unpaid'&&!cancelled} hideProfit={cancelled||!valid}/>
+  const empty=data.freight===null && data.items.every(item=>item.unit===null);
+  const money=(value:number|null)=>signedAmount(value,data.currency);
+  const direct=data.goods===null || data.freight===null ? null : data.goods+data.freight;
+  return <View style={[e.surface,e.inset,{gap:8}]}>
+    <SectionHeading title={tr('成本及利潤')} right={valid&&!cancelled?<TextAction title={empty?tr('記錄成本'):tr('編輯成本')} onPress={()=>setEditing(data)}/>:undefined}/>
+    {data.refund>0 && <AmountRow label={tr('退款額')} value={money(data.refund)}/>}
+    {empty ? <Text style={e.caption}>{tr('尚未記錄成本')}</Text> : direct===null ?
+      <Text style={e.caption}>{tr('成本未完整記錄，暫不計算利潤。')}</Text> : <>
+      {valid&&!cancelled && <AmountRow label={order.payment_status==='unpaid'?tr('預計利潤'):tr('訂單利潤')} value={money(data.earnings)} total/>}
+      <AmountRow label={tr('直接成本')} value={money(direct)}/>
+      {valid&&!cancelled && <AmountRow label={tr('利潤率')} value={data.margin===null?'—':data.margin.toFixed(2)+'%'}/>}
+    </>}
+    {(!empty||data.refund>0) && <>
+      <TextAction title={expanded?tr('收起明細'):tr('查看明細')} icon={expanded?'chevron-up':'chevron-down'} onPress={()=>setExpanded(v=>!v)}/>
+      {expanded && <>
+        <AmountRow label={tr('銷售額')} value={money(data.sales)}/>
+        <AmountRow label={tr('淨銷售額')} value={money(data.net)}/>
+        <AmountRow label={tr('商品總成本')} value={money(data.goods)}/>
+        <AmountRow label={tr('實際運費成本')} value={money(data.freight)}/>
+      </>}
+    </>}
     {cancelled && <Text style={e.caption}>{tr('已取消，未計入經營概況。')}</Text>}
-    {editing && <CostEditor data={editing} close={()=>{setEditing(null);setRetry(n=>n+1);}}/>}
+    {editing && <CostEditor data={editing} items={items} close={()=>{setEditing(null);setRetry(n=>n+1);}}/>}
   </View>;
 }

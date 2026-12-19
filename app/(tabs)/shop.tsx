@@ -65,7 +65,6 @@ export default function ShopScreen() {
               <Ionicons name="settings-outline" size={23} color={color.ink} accessible={false} />
             </Pressable>
           </View>
-          <Text style={e.caption}>{tr`讓每張訂單，都有你的店舖名字。`}</Text>
         </View>
         <View style={{ gap: 14 }}>
           <SectionHeading title={tr("店舖資料")} icon="storefront-outline" />

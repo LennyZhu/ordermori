@@ -93,10 +93,10 @@ export function AmountRow({ label, value, total = false }: { label: string; valu
     <Text style={[e.numeric, total && e.totalValue]}>{value}</Text></View>;
 }
 
-export function OrderStates({ order }: { order: Order }) {
+export function OrderStates({ order, compact=false }: { order: Order; compact?: boolean }) {
   useLanguage();
   return <View style={e.states}>{[order.order_status, order.payment_status, order.fulfillment_status].map((state, index) =>
-    <View key={index} accessibilityLabel={`${[tr("訂單"), tr("付款"), tr("履約")][index]}：${tr(statusText[state])}`}
+    compact && state==='active' ? null : <View key={index} accessibilityLabel={`${[tr("訂單"), tr("付款"), tr("履約")][index]}：${tr(statusText[state])}`}
       style={[e.state, { backgroundColor: state === 'paid' ? '#EAF1ED' : state === 'unpaid' ? '#F5EFDF' : color.mutedSurface }]}>
       <Text style={[e.stateText, { color: state === 'paid' ? color.green : state === 'unpaid' ? color.amber : state === 'refunded' || state === 'cancelled' ? color.error : color.muted }]}>{tr(statusText[state])}</Text>
     </View>)}</View>;

@@ -23,3 +23,8 @@ export function orderMoney(minor:number,code:CurrencyCode,includeHkdCode=false):
   const amount=formatMoney(moneyFromMinor(code,minor));
   return code==='HKD'&&!includeHkdCode?amount:`${code} · ${amount}`;
 }
+
+// Use where the selected currency is already visible.
+export function compactMoney(minor:number,code:CurrencyCode) {
+  return formatMoney(moneyFromMinor(code,minor));
+}

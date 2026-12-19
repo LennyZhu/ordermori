@@ -3,7 +3,8 @@ import type { Order, History, OrderItem } from '../domain/model.ts';
 import { currencyContext } from '../domain/currencyOrder.ts';
 import { isSupportedCurrency } from '../domain/staged/currency.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
-import { QUOTA_TIME_ZONE, validQuotaPeriod } from '../domain/quota.ts';
+import { type BusinessRange, hongKongDay, validBusinessRange } from '../domain/businessDates.ts';
+import { validQuotaPeriod } from '../domain/quota.ts';
 import { visibleOrder } from './cancelledOrders.ts';
 import type { DatabasePort } from './store.ts';
 
@@ -134,8 +135,12 @@ export async function reviewEditedCosts(db:DatabasePort,order:Order,before:Order
   await readCosts(db,order);
 }
 
-export async function overview(db:DatabasePort,shop:string,currency:CurrencyCode,month:string) {
-  if(!isSupportedCurrency(currency)||!validQuotaPeriod(month)) invalid();
+export async function overview(db:DatabasePort,shop:string,currency:CurrencyCode,range:BusinessRange|string,now:string) {
+  if(!isSupportedCurrency(currency)) invalid();
+  if(typeof range==='string' ? !validQuotaPeriod(range) : !validBusinessRange(range,hongKongDay(new Date(now)))) invalid();
+  function includes(day:string) {
+    return typeof range==='string' ? day.slice(0,7)===range : day>=range.start && day<=range.end;
+  }
   const scope=`orders.shop_id=? AND orders.currency=? AND payment_status IN ('paid','refunded') AND ${visibleOrder('orders.id')}`;
   const args=[shop,currency];
   const orders=await db.all<Order>(`SELECT * FROM orders WHERE ${scope} ORDER BY paid_at DESC,order_number DESC`,args);
@@ -149,13 +154,11 @@ export async function overview(db:DatabasePort,shop:string,currency:CurrencyCode
     LEFT JOIN financial_lock_events e ON e.request_id=l.request_id AND e.event_id=h.id
       AND e.from_value=h.from_value AND e.to_value=h.to_value AND e.recorded_at=h.recorded_at
     WHERE ${scope} AND h.axis='payment' ORDER BY h.rowid`,args));
-  const formatter=new Intl.DateTimeFormat('en',{timeZone:QUOTA_TIME_ZONE,year:'numeric',month:'2-digit'});
   function period(stamp:string|null) {
     if(!stamp||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(stamp)) return null;
     const date=new Date(stamp);
     if(!Number.isFinite(date.getTime())) return null;
-    const parts=formatter.formatToParts(date);
-    return parts.find(p=>p.type==='year')?.value+'-'+parts.find(p=>p.type==='month')?.value;
+    return hongKongDay(date);
   }
   const items=group(await db.all<OrderItem>(`SELECT i.* FROM order_items i JOIN orders ON orders.id=i.order_id WHERE ${scope}`,args));
   const index=indexCosts(await db.all<CostRow>('SELECT * FROM order_costs WHERE shop_id=? AND currency=?',args),
@@ -166,8 +169,8 @@ export async function overview(db:DatabasePort,shop:string,currency:CurrencyCode
     const events=history.get(o.id)??[],salePeriod=period(o.paid_at),refundPeriod=period(o.refunded_at);
     if(financialState(o,events)!=='locked'||!salePeriod||(o.payment_status==='refunded'&&!refundPeriod)||
        events.some((event,i)=>event.events!==events.length||event.verified!==i)) {excluded++;continue;}
-    const sold=salePeriod===month;
-    const refunded=refundPeriod===month;
+    const sold=includes(salePeriod);
+    const refunded=refundPeriod!==null && includes(refundPeriod);
     if(!sold&&!refunded) continue;
     const costs=breakdown(o,items.get(o.id)??[],index);
     const line=profit(sold?o.total_cents:0,refunded?costs.refund:0,sold?costs.goods:0,sold?costs.freight:0);
@@ -181,5 +184,5 @@ export async function overview(db:DatabasePort,shop:string,currency:CurrencyCode
     }
     rows.push({id:o.id,number:o.order_number,buyer:o.buyer_identifier,...line});
   }
-  return {currency,month,settled,incomplete,excluded,rows,...profit(sales,refund,goods,freight)};
+  return {currency,month:typeof range==='string'?range:undefined,range:typeof range==='string'?undefined:range,settled,incomplete,excluded,rows,...profit(sales,refund,goods,freight)};
 }
