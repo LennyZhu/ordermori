@@ -447,6 +447,8 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         <SectionHeading title={tr`商品明細 · ${form.items.length}`} right={<TextAction title={tr("加入商品")} icon="add" disabled={busy || form.items.length >= 20}
           onPress={() => change({ ...form, items: [...form.items, { id: randomUUID(), name: '', price: '', quantity: '1' }] }, 'items')} />} />
         <View style={[e.row,{justifyContent:'flex-start'}]}><TextAction title={tr("選擇常用商品")} icon="star-outline" disabled={busy || preparingReview || productSlots(form)<=0} onPress={()=>{if(preparing.current)return;Keyboard.dismiss();setPickerOpen(true);}}/></View>
+        {orderId && tracking.current?.items.some(old=>!form.items.some(item=>item.id===old.id && item.name.trim()===old.name_snapshot)) &&
+          <Text style={e.caption}>{tr('儲存後，改名或刪除的商品會移除原有單位成本。')}</Text>}
         {!!fields.items && <Text accessibilityRole="alert" style={e.error}>{trMessage(fields.items)}</Text>}
         <View style={e.surface}>
           {form.items.length === 0 && <View style={[e.inset, { alignItems: 'center', paddingVertical: 20 }]}>

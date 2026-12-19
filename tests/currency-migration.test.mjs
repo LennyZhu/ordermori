@@ -11,11 +11,11 @@ import { fixture, order, port, DATE } from './helpers/notice-bilingual.mjs';
 const rows = db => Object.fromEntries(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(({name}) => [name, (() => { const statement=db.prepare(`SELECT rowid AS evidence_rowid,* FROM ${name} ORDER BY rowid`); statement.setReadBigInts(true); return statement.all(); })()]));
 const schema = db => db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
 const reference = async () => { const db = new DatabaseSync(':memory:'); return { db: port(db), close: async () => db.close() }; };
-test('[B1B-1] empty Store initializes v20 with trusted schema, foreign keys and all permanent guards', async () => {
+test('[B1B-1] empty Store initializes v21 with trusted schema, foreign keys and all permanent guards', async () => {
   const db = new DatabaseSync(':memory:'), adapter = port(db);
   try {
     let n = 0; await new OrderStore(adapter, () => `synthetic-${++n}`, () => DATE).initialize();
-    assert.equal(await checkSchema(adapter, reference), 20);
+    assert.equal(await checkSchema(adapter, reference), 21);
     const names = schema(db).filter(row => row.type === 'trigger').map(row => row.name);
     for (const name of ['order_currency_immutable','financial_lock_permanent','locked_order_snapshot','locked_items_insert','locked_items_update','locked_items_delete',
       'locked_payment_insert','locked_payment_update','locked_payment_delete','payment_link_default_insert','notice_file_immutable','locked_notice_preferences',
@@ -24,7 +24,7 @@ test('[B1B-1] empty Store initializes v20 with trusted schema, foreign keys and 
   } finally { db.close(); }
 });
 for (const version of [10, 11, 12]) {
-  test(`[B1B-1] real v${version} -> v20 preserves every legacy field, row order, locked snapshots and events`, async () => {
+  test(`[B1B-1] real v${version} -> v21 preserves every legacy field, row order, locked snapshots and events`, async () => {
     const f = await fixture(version);
     try {
       const id = await order(f); await f.store.changeStatus(id, 1, 'mark_paid', '');
@@ -37,7 +37,7 @@ for (const version of [10, 11, 12]) {
       assert.equal(f.db.prepare('SELECT currency FROM catalog_products').get().currency, 'HKD');
       assert.equal(f.db.prepare('SELECT default_currency FROM shops').get().default_currency, 'HKD');
       assert.equal((await f.store.getOrder(id)).financialState, 'locked');
-      assert.equal(await checkSchema(f.adapter, reference), 20);
+      assert.equal(await checkSchema(f.adapter, reference), 21);
     } finally { f.db.close(); }
   });
 }
@@ -104,7 +104,7 @@ test('[B1B-1] missing-lock historical evidence is preserved and stays read-only 
   } finally { f.db.close(); }
 });
 test('[B1B-1] v13 is a separate migration after all twelve historical migrations', () => {
-  assert.equal(MIGRATIONS.length,20); assert.equal(MIGRATIONS.at(-8),CURRENCY_MIGRATION);
+  assert.equal(MIGRATIONS.length,21); assert.equal(MIGRATIONS.at(-9),CURRENCY_MIGRATION);
 });
 
 test('[B3D SQLite] v13 to v14 preserves every row and all unaffected schema objects', async () => {
@@ -145,7 +145,7 @@ for (const point of ['DROP TABLE main.shops', 'INSERT INTO main.orders', 'CREATE
       assert.equal(f.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
       assert.deepEqual(f.db.prepare('SELECT name FROM sqlite_temp_schema').all(), []);
       await f.store.initialize();
-      assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 20);
+      assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 21);
     } finally { f.db.close(); }
   });
 }

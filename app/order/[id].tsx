@@ -1,3 +1,4 @@
+import { OrderCosts } from '../../src/ui/OrderCosts';
 import { InternalNote, useArrivalControls } from '../../src/ui/OrderManagement';
 import { tr, trMessage } from "../../src/i18n";
 import { useLanguage } from "../../src/i18n/react";
@@ -149,7 +150,8 @@ export default function OrderDetailScreen() {
       {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={canEdit} createNotice /> :
         <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
       </>}
-      <InternalNote key={id} id={id} canEdit={management.canEditNote} />
+      <OrderCosts key={`costs:${id}`} order={order} valid={!inconsistent && management.evidenceValid && !error}/>
+      <InternalNote key={`note:${id}`} id={id} canEdit={management.canEditNote} />
       {management.canManageCancelled && !error && <View style={{gap:10}}>
         <ActionButton title={tr('恢復訂單')} secondary onPress={()=>openAction('restore')} />
         <ActionButton title={tr('移除訂單')} secondary danger onPress={()=>openAction('remove')} />

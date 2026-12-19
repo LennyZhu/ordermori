@@ -55,6 +55,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       if (name.endsWith('/usePro')) return { usePro: () => pro };
       if (name.endsWith('/proNative')) return { proEntitlements: changes?.entitlements };
       if (name.endsWith('/CurrencyChoices')) return {CurrencyChoices:'CurrencyChoices'};
+      if (name.endsWith('/OrderCosts')) return load('src/ui/OrderCosts.tsx');
       if (name.endsWith('/OrderManagement')) return load('src/ui/OrderManagement.tsx');
       for (const component of ['OrderPaymentSection','ProductEditorModal','PaymentRequestActions']) {
         if (name.endsWith('/'+component)) return { [component]:component };
@@ -580,5 +581,82 @@ test('[140 A2] bilingual prepayment review needs confirmation and double taps po
     assert.equal(result.balance,1234);
     assert.equal(result.entries.length,1);
   }
+  await translations('zh-HK');
+});
+
+test('[A4] overview navigation, month, currency and cost editor in both languages',async t=>{
+  const f=await fixture(),s=f.store,id=await order(f);
+  t.after(()=>f.db.close());
+  const {order:row}=await s.getCurrencyOrder(id);
+  for(const locale of ['zh-HK','en']){
+    await translations(locale);
+    const screen=ui({store:s,changes:{version:0},pro:{hasPro:false}});
+    const home=screen.mount(screen.load('app/(tabs)/index.tsx').default);
+    const zh=locale==='zh-HK';
+    title(find(home(),n=>n.type==='FlatList').props.ListHeaderComponent,zh?'經營概況':'Business Overview').props.onPress();
+    assert.equal(screen.paths[0],'/business');
+    const business=screen.mount(screen.load('app/business.tsx').default);
+    const header=()=>find(business(),n=>n.type==='FlatList').props.ListHeaderComponent;
+    title(header(),zh?'上個月':'Previous').props.onPress();
+    assert.equal(title(header(),zh?'下個月':'Next').props.disabled,false);
+    find(header(),n=>n.type==='CurrencyChoices').props.onChange('JPY');
+    assert.equal(find(header(),n=>n.type==='CurrencyChoices').props.value,'JPY');
+    const {OrderCosts}=screen.load('src/ui/OrderCosts.tsx');
+    const cost=screen.mount(OrderCosts,{order:row,valid:true});
+    cost();
+    await s.getShopArrivalSettings(); await settle();
+    const edit=zh?'編輯成本':'Edit costs';
+    const action=title(cost(),zh?'成本及利潤':'Costs & profit').props.right;
+    assert.equal(action.props.title,edit);
+    action.props.onPress();
+    const sheet=find(cost(),n=>n.type.name==='CostEditor');
+    const form=screen.mount(sheet.type,sheet.props);
+    const fields=elements(form()).filter(n=>n.props.keyboardType==='decimal-pad');
+    assert.equal(fields.length,2);
+    fields[0].props.onChangeText('18.25');
+    fields[1].props.onChangeText('0');
+    await title(form(),zh?'儲存成本':'Save costs').props.onPress();
+    assert.equal((await s.getOrderCosts(id)).goods,1825);
+  }
+  await translations('zh-HK');
+});
+
+test('[A4] cost and internal note sections have distinct stable keys on order detail',async t=>{
+  const f=await fixture(),changes={version:0};
+  t.after(()=>f.db.close());
+  const id=await order(f);
+  const screen=ui({store:f.store,orderId:id,changes});
+  const render=screen.mount(screen.load('app/order/[id].tsx').default);
+  const keys=async()=>{
+    render();
+    await f.store.getShopArrivalSettings();
+    await settle();
+    return elements(render()).filter(n=>['OrderCosts','InternalNote'].includes(n.type.name)).map(n=>n.key);
+  };
+  const before=await keys();
+  assert.equal(before.length,2);
+  assert.ok(before.every(key=>key?.includes(id)));
+  assert.equal(new Set(before).size,2);
+  changes.version++;
+  assert.deepEqual(await keys(),before);
+});
+
+test('[A5] conflicted backup offers cancellation but no override in either language',async()=>{
+  const calls=[],released=[];
+  const preview={token:'conflict',blockedReason:'備份缺少本機已確認的預付款交易或紀錄有衝突，無法還原。'};
+  const screen=ui({backup:{backupLastCreated:async()=>null,chooseBackup:async()=>preview,
+    releaseBackup:async p=>{if(p)released.push(p);},restoreData:()=>calls.push('restore')}});
+  for(const locale of ['zh-HK','en']){
+    await translations(locale);
+    const render=screen.mount(screen.load('app/shop/backup.tsx').default);
+    const zh=locale==='zh-HK';
+    title(render(),i18n.tr('從備份還原')).props.onPress(); await settle();
+    const tree=render();
+    assert.equal(title(tree,i18n.tr('檢查並確認還原')),undefined);
+    assert.match(find(tree,n=>n.type==='ErrorNotice').props.message,zh?/缺少本機已確認/:/Restore blocked/);
+    title(tree,i18n.tr('取消還原')).props.onPress();
+  }
+  assert.equal(released.length,2);
+  assert.deepEqual(calls,[]);
   await translations('zh-HK');
 });

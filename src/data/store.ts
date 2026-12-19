@@ -1,3 +1,5 @@
+import { COST_MIGRATION, overview, readCosts, writeCosts } from './costs.ts';
+import type { CostInput } from './costs.ts';
 import { CREDIT_MIGRATION, creditError, postCredit, readCredit, repairPreviewCreditSchema } from './orderCredit.ts';
 import type { Credit } from './orderCredit.ts';
 import { PREPAYMENT_MIGRATION, postEntry, readAccounts } from './prepayments.ts';
@@ -173,7 +175,12 @@ export class OrderStore {
         if(activeVersion===CREDIT_MIGRATION.version) await repairPreviewCreditSchema(this.db);
         if(activeVersion===PREPAYMENT_MIGRATION.version) {
           await this.db.exec(CREDIT_MIGRATION.sql);
+          activeVersion=CREDIT_MIGRATION.version;
           await this.db.exec(`PRAGMA user_version=${CREDIT_MIGRATION.version}`);
+        }
+        if(activeVersion===CREDIT_MIGRATION.version) {
+          await this.db.exec(COST_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${COST_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -960,6 +967,22 @@ export class OrderStore {
       this.emit();
       return result;
     });
+  }
+  async getOrderCosts(id:string) {
+    return this.enqueue(()=>this.atomic(async()=>readCosts(this.db,await this.ownedOrder(id))));
+  }
+  async saveOrderCosts(value:CostInput) {
+    const input={...value,items:value.items.map(({id,unit})=>({id,unit}))};
+    return this.manage(async()=>{
+      const order=await this.ownedOrder(input.orderId);
+      await assertOrderEvidence(this.db,order);
+      if(order.order_status==='cancelled' && order.payment_status!=='refunded')
+        throw new DomainError('locked','已取消的未付款訂單成本只供查閱。');
+      return writeCosts(this.db,order,input,this.now());
+    });
+  }
+  async getBusinessOverview(currency:CurrencyCode,month:string) {
+    return this.enqueue(()=>this.atomic(async()=>overview(this.db,(await this.state()).active_shop_id,currency,month)));
   }
   async getShopArrivalSettings() {
     return this.enqueue(async () => settings(this.db,(await this.state()).active_shop_id));

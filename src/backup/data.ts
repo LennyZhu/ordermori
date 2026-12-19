@@ -1,3 +1,5 @@
+import { COST_MIGRATION, validateCosts } from '../data/costs.ts';
+import type { CostRow,ItemCost } from '../data/costs.ts';
 import { creditSnapshot } from '../data/orderCredit.ts';
 import { PREPAYMENT_MIGRATION, reconcile } from '../data/prepayments.ts';
 import type { Account, Entry } from '../data/prepayments.ts';
@@ -40,7 +42,9 @@ const CUSTOMER_TABLES = ['customers','order_customers'] as const;
 const V18_TABLES = [...V16_TABLES,...CUSTOMER_TABLES] as const;
 const PREPAYMENT_TABLES = ['prepayment_accounts','prepayment_entries'] as const;
 const V19_TABLES = [...V18_TABLES,...PREPAYMENT_TABLES] as const;
-export const TABLES = [...V19_TABLES,'order_credit_events'] as const;
+const V20_TABLES = [...V19_TABLES,'order_credit_events'] as const;
+const COST_TABLES=['order_costs','order_item_costs'] as const;
+export const TABLES = [...V20_TABLES,...COST_TABLES] as const;
 export type Table = typeof TABLES[number];
 export type Row = Record<string, string | number | null>;
 export type BackupData = Record<Table, Row[]> & Partial<FinancialLedger>;
@@ -76,7 +80,7 @@ export async function checkSchema(db: DatabasePort, reference: () => Promise<{ d
   // references. Do not blanket-ignore sqlite_* or arbitrary SQL-NULL objects.
   const actual = await schemaObjects(db);
   // v17 adds one index. v18 adds two tables, three autoindexes and a lookup index.
-  const objectLimit = version >= 20 ? 138 : version >= PREPAYMENT_MIGRATION.version ? 115 : version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
+  const objectLimit = version >= COST_MIGRATION.version ? 143 : version >= 20 ? 138 : version >= PREPAYMENT_MIGRATION.version ? 115 : version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
   if (actual.length > objectLimit || actual.some(o => o.sql !== null && o.sql.length > 30000)) {
     diagnose?.(schemaDiagnostic(version,'limits',[{type:'database',name:'sqlite_master',tbl_name:'',rule:'schema_limit',reason:'Schema object count or SQL length exceeds the limit.'}]));
     failBackup('備份資料庫結構不支援。');
@@ -160,6 +164,8 @@ export async function readBackupData(db: Pick<DatabasePort,'first'|'all'|'sha256
   else for (const name of PREPAYMENT_TABLES) data[name] = [];
   if(version>=20) tables.push('order_credit_events');
   else data.order_credit_events=[];
+  if(version>=COST_MIGRATION.version) tables.push(...COST_TABLES);
+  else for(const name of COST_TABLES) data[name]=[];
   for (const table of tables) {
     const count = await db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table}`);
     rows += count!.n; if (rows > LIMITS.rows) failBackup('備份記錄超出目前可安全還原的上限。');
@@ -283,6 +289,38 @@ function validateCustomers(data:BackupData,shop:Row['id']) {
   return ids;
 }
 
+function validateOrderCredits(data:BackupData) {
+  if(!data.order_credit_events.length) return;
+  const invalid=():never=>failBackup('預付款帳戶或交易歸屬無效。');
+  const orders=new Map(data.orders.map(o=>[o.id,o]));
+  const links=new Map(data.order_customers.map(c=>[c.order_id,c.customer_id]));
+  const quota=new Map(data.quota_events.map(q=>[q.order_id,q]));
+  const created=new Map(data.creation_ledger.map(l=>[l.order_id,l.created_at]));
+  const snapshots=new Set(data.order_payment_snapshots.map(p=>p.order_id));
+  const returns=new Set(data.order_credit_events.filter(e=>e.kind==='return').map(e=>e.order_id));
+  const history=new Map<Row['id'],History[]>();
+  for(const e of data.order_credit_events) history.set(e.order_id,[]);
+  for(const h of data.status_history) history.get(h.order_id)?.push(h as unknown as History);
+
+  for(const e of data.order_credit_events) {
+    if(e.kind==='return') continue; // reconcile already checks the exact opposite of one debit.
+    const o=orders.get(e.order_id)??invalid();
+    const events=history.get(o.id)!,charge=quota.get(o.id);
+    if(e.kind!=='apply'||o.shop_id!==e.shop_id||o.creation_request_id!==e.request_id||links.get(o.id)!==e.customer_id||
+       o.currency!==e.currency||o.order_number!==e.note||o.total_cents!==e.order_total||
+       e.recorded_at!==o.created_at||created.get(o.id)!==o.created_at||events[0]?.recorded_at!==o.created_at||
+       !charge||charge.request_id!==e.request_id||charge.recorded_at!==o.created_at||!charge.period||
+       !validOrderHistory(o as unknown as Order,events,o.order_status as Order['order_status'])||
+       events.some(h=>h.axis==='order'&&h.from_value==='cancelled')||
+       returns.has(o.id)!==(o.order_status==='cancelled'||o.payment_status==='refunded')) invalid();
+    // The only automatic settlement is a full application at creation. It
+    // cannot have an external payment snapshot or a later payment correction.
+    if(-Number(e.delta)===o.total_cents && (snapshots.has(o.id)||events[1]?.axis!=='payment'||
+       events[1].to_value!=='paid'||events[1].reason!=='預付款抵扣'||
+       events.some(h=>h.axis==='payment'&&h.to_value==='unpaid'))) invalid();
+  }
+}
+
 function validateStructure(data: BackupData): BackupSummary {
   if (data.shops.length !== 1 || data.app_state.length !== 1 || data.backup_state.length !== 1) failBackup('只支援完整的單店舖本機檔案。');
   const state = data.app_state[0], shop = data.shops[0];
@@ -294,21 +332,12 @@ function validateStructure(data: BackupData): BackupSummary {
     if (!Array.isArray(data[table]) || data[table].some(row=>row.shop_id!==shop.id || !customerIds.has(row.customer_id)))
       failBackup('預付款帳戶或交易歸屬無效。');
   }
+  if(data.prepayment_entries.some(e=>!['deposit','refund','reversal'].includes(String(e.kind))) ||
+     data.order_credit_events.some(e=>e.kind!=='apply' && e.kind!=='return')) failBackup('預付款帳戶或交易歸屬無效。');
   reconcile(data.prepayment_accounts as unknown as Account[],[...data.prepayment_entries,...data.order_credit_events] as unknown as Entry[]);
-  const creditedOrders=new Map(data.orders.map(o=>[o.id,o]));
-  const links=new Map(data.order_customers.map(c=>[c.order_id,c.customer_id]));
-  const returns=new Set(data.order_credit_events.filter(e=>e.kind==='return').map(e=>e.order_id));
-  for(const e of data.order_credit_events) {
-    const o=creditedOrders.get(e.order_id);
-    if(!o || o.shop_id!==e.shop_id || o.creation_request_id!==e.request_id || links.get(e.order_id)!==e.customer_id ||
-      o.currency!==e.currency || o.order_number!==e.note || o.total_cents!==e.order_total ||
-      returns.has(o.id)!==(o.order_status==='cancelled'||o.payment_status==='refunded') ||
-      (Math.abs(Number(e.delta))===o.total_cents && (o.payment_status==='unpaid' ||
-        data.order_payment_snapshots.some(p=>p.order_id===o.id) ||
-        data.status_history.some(h=>h.order_id===o.id && h.axis==='payment' && h.to_value==='unpaid'))) ||
-      data.status_history.some(h=>h.order_id===o.id && h.axis==='order' && h.from_value==='cancelled'))
-      failBackup('預付款帳戶或交易歸屬無效。');
-  }
+  validateOrderCredits(data);
+  validateCosts(data.orders as unknown as Order[],data.order_items as unknown as OrderItem[],
+    data.order_costs as unknown as CostRow[],data.order_item_costs as unknown as ItemCost[]);
   validateManagement(data);
   validateFinancialLocks(data.orders, data.status_history);
   validateCancellationHistory(data);
@@ -425,6 +454,40 @@ export async function migrateInspected(db: DatabasePort) {
   await db.exec('PRAGMA query_only=OFF; PRAGMA foreign_keys=ON;');
   await new OrderStore(db, () => failBackup('備份缺少原有本機檔案，未建立空白資料。')).initialize({ activateQuota: false });
 }
+// Run against validated snapshots for preview and repeat inside BEGIN IMMEDIATE.
+// Only the latter result may be appended to the permanent ledger.
+export async function checkRestoreEvidence(current:BackupData,imported:BackupData,ledgerDigest:PaymentLinkSha256) {
+  if (hasFinancialLedger(current) !== hasFinancialLedger(imported)) failBackup('備份的永久財務證據與本機資料庫版本不符。');
+  let append: FinancialLedger | undefined;
+  if (hasFinancialLedger(current) && hasFinancialLedger(imported)) {
+    const { merged, append: additions } = mergeFinancialLedger(current, imported);
+    // Omitted orders keep their evidence. An order still present must match
+    // the whole retained chain, even when its archive predates v15.
+    await validateFinancialLedger({ ...imported, ...merged }, ledgerDigest, financialConflict);
+    append = additions;
+  }
+  // Financial conflicts always take precedence over a stale or missing confirmation.
+  // A validated, contiguous incoming account must contain every previously
+  // confirmed entry at its original position, even for zero balances.
+  const entries=new Map([...imported.prepayment_entries,...imported.order_credit_events].map(row=>[row.id,row]));
+  for (const localEntry of [...current.prepayment_entries,...current.order_credit_events]) {
+    const next=entries.get(localEntry.id);
+    if (!next || Object.keys(localEntry).some(k=>next[k]!==localEntry[k]))
+      failBackup('備份缺少本機已確認的預付款交易或紀錄有衝突，無法還原。');
+  }
+  // An older replacement may have removed the order itself. Its creation
+  // and permanent payment identities still prohibit retroactive credit.
+  const priorOrders=new Set([...current.orders.map(o=>o.id),...current.quota_events.map(e=>e.order_id),
+    ...(current.financial_locks??[]).map(e=>e.order_id)]);
+  const priorRequests=new Set([...current.orders.map(o=>o.creation_request_id),...current.quota_events.map(e=>e.request_id),
+    ...(current.financial_locks??[]).map(e=>e.request_id)]);
+  const priorCredits=new Set(current.order_credit_events.map(e=>e.order_id));
+  for(const event of imported.order_credit_events) {
+    if((priorOrders.has(event.order_id)||priorRequests.has(event.request_id)) && !priorCredits.has(event.order_id)) financialConflict();
+  }
+  return append;
+}
+
 // Only trusted triggers from the ACTIVE app schema are temporarily removed,
 // inside the same transaction. This allows insertion of already-paid history.
 // Rollback restores both schema and old data, including counter/lock triggers.
@@ -440,29 +503,7 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
   await db.exec('BEGIN IMMEDIATE');
   try {
     const current = await readBackupData(db, sha256), local = current.app_state[0], incoming = imported.app_state[0];
-    if (hasFinancialLedger(current) !== hasFinancialLedger(imported)) failBackup('備份的永久財務證據與本機資料庫版本不符。');
-    let append: FinancialLedger | undefined;
-    if (hasFinancialLedger(current) && hasFinancialLedger(imported)) {
-      const { merged, append: additions } = mergeFinancialLedger(current, imported);
-      // Omitted orders keep their evidence. An order still present must match
-      // the whole retained chain, even when its archive predates v15.
-      await validateFinancialLedger({ ...imported, ...merged }, ledgerDigest, financialConflict);
-      append = additions;
-    }
-    // Financial conflicts always take precedence over a stale or missing confirmation.
-    // A validated, contiguous incoming account must contain every previously
-    // confirmed entry at its original position, even for zero balances.
-    const entries=new Map([...imported.prepayment_entries,...imported.order_credit_events].map(row=>[row.id,row]));
-    for (const localEntry of [...current.prepayment_entries,...current.order_credit_events]) {
-      const next=entries.get(localEntry.id);
-      if (!next || Object.keys(localEntry).some(k=>next[k]!==localEntry[k]))
-        failBackup('備份缺少本機已確認的預付款交易或紀錄有衝突，無法還原。');
-    }
-    const priorOrders=new Set(current.orders.map(o=>o.id));
-    const priorCredits=new Set(current.order_credit_events.map(e=>e.order_id));
-    for(const event of imported.order_credit_events) {
-      if(priorOrders.has(event.order_id) && !priorCredits.has(event.order_id)) financialConflict();
-    }
+    const append=await checkRestoreEvidence(current,imported,ledgerDigest);
     await verifyRestore(current,imported,ledgerDigest,approval);
     const count = Math.max(Number(local.created_count), Number(incoming.created_count));
     const seq = Math.max(Number(local.order_number_seq), Number(incoming.order_number_seq));
@@ -480,7 +521,8 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
     if (writable!.user_version < CUSTOMER_MIGRATION.version && CUSTOMER_TABLES.some(table=>data[table].length)) failBackup('請更新 App 後再還原。');
     if (writable!.user_version < PREPAYMENT_MIGRATION.version && PREPAYMENT_TABLES.some(table=>data[table].length)) failBackup('請更新 App 後再還原。');
     if(writable!.user_version<20 && data.order_credit_events.length) failBackup('請更新 App 後再還原。');
-    const replaceTables = writable!.user_version>=20 ? TABLES : writable!.user_version >= PREPAYMENT_MIGRATION.version ? V19_TABLES :
+    if(writable!.user_version<COST_MIGRATION.version && COST_TABLES.some(t=>data[t].length)) failBackup('請更新 App 後再還原。');
+    const replaceTables = writable!.user_version>=COST_MIGRATION.version ? TABLES : writable!.user_version>=20 ? V20_TABLES : writable!.user_version >= PREPAYMENT_MIGRATION.version ? V19_TABLES :
       writable!.user_version >= CUSTOMER_MIGRATION.version ? V18_TABLES :
       writable!.user_version >= ARRIVAL_MIGRATION.version ? V16_TABLES : BASE_TABLES;
     if (replaceTables === BASE_TABLES && MANAGEMENT_TABLES.some(table => data[table].length)) failBackup('請更新 App 後再還原。');

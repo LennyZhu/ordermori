@@ -11,7 +11,7 @@ import { databasePort, snapshotDatabase } from './native';
 import { businessMediaRoot } from './mediaRoot';
 import { CHUNK, copyEntry, failBackup, inspectArchive, LIMITS, textSource, writeArchive } from '../backup/archive';
 import type { ByteSource } from '../backup/archive';
-import { checkSchema, mediaReferences, migrateInspected, readBackupData, replaceData, validateDataAsync } from '../backup/data';
+import { checkRestoreEvidence, checkSchema, mediaReferences, migrateInspected, readBackupData, replaceData, validateDataAsync } from '../backup/data';
 import { paymentLinkRuntime } from './paymentLinkCrypto';
 import type { BackupData, BackupSummary, MediaRef } from '../backup/data';
 import { parseManifest, verifySummary } from '../backup/manifest';
@@ -25,7 +25,18 @@ const schemaLog = (stage: 'export-snapshot' | 'archive-inspect', report: SchemaD
   if (typeof __DEV__ !== 'undefined' && __DEV__) console.warn('[OrderMori Backup Schema]', { stage, ...report });
 };
 
-export interface BackupPreview { readonly impact?: ManagementImpact; token: string; createdAt: string; summary: BackupSummary; bytes: number }
+function businessCounts(data:BackupData) {
+  return Object.freeze({
+    customers:data.customers.length,
+    entries:data.prepayment_entries.length+data.order_credit_events.length,
+    applications:data.order_credit_events.filter(e=>e.kind==='apply').length,
+    costs:data.order_costs.length,
+  });
+}
+export interface BackupPreview {
+  readonly business?:ReturnType<typeof businessCounts>;
+  readonly blockedReason?:string;
+  readonly impact?: ManagementImpact; token: string; createdAt: string; summary: BackupSummary; bytes: number }
 interface Candidate { review?: RestoreReview; archiveHash?: string; presented?: boolean; dir: Directory; manifest: Manifest; preview: BackupPreview }
 const candidates = new Map<string, Candidate>();
 const workRoot = () => new Directory(Paths.cache, 'ordermori-backup-work');
@@ -94,11 +105,17 @@ async function unpack(file: File, dir: Directory, store?: OrderStore): Promise<C
   }
   const data = await loadData(dir, manifest);
   const summary = await validateDataAsync(data,paymentLinkRuntime.sha256);
+  let blockedReason:string|undefined;
   const review = store && await store.readRestoreSnapshot(async db => {
     const local = await readBackupData(db,paymentLinkRuntime.sha256);
+    try { await checkRestoreEvidence(local,data,paymentLinkRuntime.sha256); }
+    catch(cause) {
+      if(!(cause instanceof DomainError)) throw cause;
+      blockedReason=cause.message;
+    }
     return reviewRestore(local,data,paymentLinkRuntime.sha256);
   });
-  const preview = Object.freeze({ token:randomUUID(), createdAt:manifest.createdAt, summary, bytes:file.size, impact:review?.impact });
+  const preview = Object.freeze({ token:randomUUID(), createdAt:manifest.createdAt, summary, bytes:file.size, business:businessCounts(data), blockedReason, impact:review?.impact });
   return { dir,manifest,preview,review };
 }
 export async function createBackup(store: OrderStore): Promise<BackupPreview> {

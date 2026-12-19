@@ -140,7 +140,7 @@ test('[B4-R1 production restore] two omission restores with restarts retain the 
   assert.deepEqual(await readBackupData(f.app.adapter), before);
 });
 
-test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v20 tombstone ZIP', async t => {
+test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v21 tombstone ZIP', async t => {
   const f = await setup(t), fresh = await setup(t);
   const omitted = await f.save();
   const id = await order(f.app), older = await f.save();
@@ -150,7 +150,7 @@ test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a 
   const tombstoneZip = await f.save();
   const manifest = JSON.parse(Buffer.from(unzipSync(readFileSync(tombstoneZip))['manifest.json']).toString());
   assert.equal(manifest.version, 1);
-  assert.equal(manifest.schemaVersion, 20);
+  assert.equal(manifest.schemaVersion, 21);
   await fresh.restore(tombstoneZip);
   await fresh.restart();
   assert.equal((await read(fresh.app)).orders.length, 0);
@@ -252,7 +252,7 @@ test('[B4-R1 production restore] V2 link and historical PNG stay intact; notice,
 });
 
 for (const version of [10, 11, 12, 13, 14, 15]) {
-  test(`[B4-R1 production restore] legal v${version} ZIP migrates factual paid history and never-paid rows to v20`, async t => {
+  test(`[B4-R1 production restore] legal v${version} ZIP migrates factual paid history and never-paid rows to v21`, async t => {
     const legacy = await setup(t, version), target = await setup(t);
     const id = await order(legacy.app), plain = await order(legacy.app);
     await legacy.app.store.changeStatus(id, 1, 'mark_paid', '');
@@ -263,7 +263,7 @@ for (const version of [10, 11, 12, 13, 14, 15]) {
     await target.restore(archive);
     await target.restart();
     const after = await read(target.app);
-    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 20);
+    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 21);
     assert.deepEqual(after.order_item_arrivals, []);
     assert.deepEqual(after.financial_locks.map(lock => lock.order_id), [id]);
     assert.equal((await target.app.store.getOrder(plain)).financialState, 'never_paid');
@@ -314,7 +314,7 @@ test('[B4-R1 SQLite] v14 backfills corrected and refunded orders with all five c
   assert.deepEqual(business, before);
   assert.equal(locks.length, 5);
   assert.equal(events.length, 14);
-  assert.equal(await checkSchema(f.app.adapter, reference), 20);
+  assert.equal(await checkSchema(f.app.adapter, reference), 21);
 });
 
 for (const point of ['backfill', 'version']) {
@@ -428,7 +428,7 @@ test('[B4-R1 production restore] self-consistent v14 archives with altered money
   }
 });
 
-test('[B4-R1 production restore] v20 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
+test('[B4-R1 production restore] v21 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
   const f = await setup(t), target = await setup(t);
   const id = await order(f.app);
   await f.app.store.changeStatus(id, 1, 'mark_paid', '');
@@ -550,7 +550,7 @@ test('[A1] Manifest v1 production ZIP restores disabled tracking, notes, PNG and
   const zip=await f.save();
   const manifest=JSON.parse(Buffer.from(unzipSync(readFileSync(zip))['manifest.json']).toString());
   assert.equal(manifest.version,1);
-  assert.equal(manifest.schemaVersion,20);
+  assert.equal(manifest.schemaVersion,21);
   await fresh.restore(zip);
   await fresh.restart();
   const expected=await read(f.app), actual=await read(fresh.app);
@@ -748,4 +748,251 @@ test('[140 A3] real ZIP cannot restore spent balance or omit a return, including
   await target.restart();
   assert.equal((await target.app.store.getPrepayments(c.id)).accounts[0].balance,10000);
   assert.equal((await target.app.store.getCurrencyOrder(id)).order.order_status,'cancelled');
+});
+
+test('[A4] ZIP cost restore preserves independent revisions and requires current overwrite approval',async t=>{
+  const f=await setup(t),s=f.app.store,id=await order(f.app);
+  await s.changeStatus(id,1,'mark_paid','');
+  const empty=await f.save();
+  const first=await s.getOrderCosts(id);
+  const saved=await s.saveOrderCosts({...first,freight:0,items:first.items.map(i=>({...i,unit:1234}))});
+  const recorded=await f.save();
+  const preview=await f.preview(empty);
+  assert.equal(preview.impact.costs,1);
+  await assert.rejects(f.native.backup.restoreBackup(s,preview,false));
+  assert.deepEqual(await s.getOrderCosts(id),saved);
+  await s.saveOrderCosts({...saved,freight:50});
+  await assert.rejects(f.native.backup.restoreBackup(s,preview,true),/重新選擇備份/);
+  const current=await f.preview(recorded);
+  assert.equal(current.impact.costs,1);
+  await f.native.backup.restoreBackup(s,current,true);
+  await f.restart();
+  assert.deepEqual(await f.app.store.getOrderCosts(id),saved);
+  const target=await setup(t);
+  await target.restore(recorded);
+  await target.restart();
+  assert.deepEqual(await target.app.store.getOrderCosts(id),saved);
+});
+
+async function businessCustomer(s) {
+  return s.saveCustomer({name:'Original buyer',contact:'Private contact',note:'Private profile'});
+}
+
+async function fund(s,c,currency) {
+  const input={customerId:c.id,shopId:c.shop_id,customerRevision:c.revision,currency,amount:'200',date:'2026-10-01',note:'Private deposit'};
+  const originalId=randomUUID();
+  await s.recordPrepayment({...input,kind:'deposit',requestId:originalId,revision:0});
+  await s.recordPrepayment({...input,kind:'reversal',requestId:randomUUID(),revision:1,originalId,amount:'20'});
+  await s.recordPrepayment({...input,kind:'refund',requestId:randomUUID(),revision:2,amount:'10'});
+}
+
+async function appliedOrder(s,c,currency,amount,link=false) {
+  const settings=await s.getShopCurrency();
+  if(settings.currency!==currency) await s.saveShopCurrency(settings.shopId,settings.revision,currency);
+  const draft=await s.openCurrencyDraft();
+  const input=currencyOrderInput({...draft.input,buyer:c.name,items:[{id:'line',name:'Product',quantity:'2',price:'50'}]},currency);
+  const unit=10**input.minorUnitDigits;
+  const credit={customerId:c.id,customerRevision:c.revision,currency,amount:amount*unit,revision:3};
+  const options={customerId:c.id,credit};
+  if(link) {
+    const method=await s.savePaymentLinkMethod({serviceName:'Checkout',accountName:'Payee',confirmed:true},null);
+    input.input.payment={...paymentLinkSnapshotOfMethod(method),paymentUrl:rawUrl};
+    const review=await s.prepareCurrencyPaymentLinkReview({requestId:draft.requestId},input,credit.amount);
+    options.paymentLinkConfirmationToken=(await s.confirmPaymentLinkReview(review.reviewId)).confirmationToken;
+  }
+  const id=await s.createCurrencyOrder(draft.requestId,input,options);
+  return {id,unit};
+}
+
+test('[A5] full ZIP and restart preserve five ledgers, cost reports, settlement sources, draft, private notes, arrival, PNG and quota',async t=>{
+  const f=await setup(t),target=await setup(t),s=f.app.store,c=await businessCustomer(s);
+  await s.saveShopArrivalSettings(c.shop_id,0,true);
+  const expected=new Map();
+  let pngFile,linkId;
+  for(const currency of ['HKD','CNY','TWD','JPY','KRW']) {
+    await fund(s,c,currency);
+    const full=currency==='CNY'||currency==='JPY';
+    const {id,unit}=await appliedOrder(s,c,currency,full?100:40,currency==='HKD');
+    const cost=await s.getOrderCosts(id);
+    await s.saveOrderCosts({...cost,items:cost.items.map(i=>({...i,unit:20*unit})),freight:10*unit});
+    if(currency==='HKD') {
+      linkId=id;
+      await s.saveOrderInternalNote(id,1,0,'Private order note');
+      const item=(await s.getOrderArrivals(id)).items[0];
+      await s.setItemArrivalStatus({orderId:id,orderRevision:1,settingsRevision:1},item.id,1,'arrived');
+      pngFile=await savePng(f,id);
+      await s.changeStatus(id,1,'mark_paid','');
+      await s.changeStatus(id,2,'correct_payment','mistake');
+    }
+    if(currency==='TWD') await s.changeCurrencyOrderStatus(id,1,'cancel','');
+    if(currency==='JPY') await s.changeCurrencyOrderStatus(id,2,'refund','returned');
+    if(currency==='KRW') {
+      await s.changeCurrencyOrderStatus(id,1,'mark_paid','');
+      await s.changeCurrencyOrderStatus(id,2,'refund','returned');
+    }
+    expected.set(currency,await s.getBusinessOverview(currency,'2026-10'));
+  }
+  const customer=await s.saveCustomer({...c,name:'New name'},c);
+  const draft=await s.openCurrencyDraft();
+  await s.saveCurrencyDraft(draft.requestId,1,{...currencyOrderInput({...draft.input,buyer:'Draft'},draft.currency),customerId:c.id},0);
+  const zip=await f.save(),before=await read(f.app);
+  const preview=await target.preview(zip);
+  assert.equal(preview.blockedReason,undefined);
+  assert.deepEqual({...preview.business},{customers:1,applications:5,entries:23,costs:5});
+  assert.doesNotMatch(JSON.stringify(preview),/Private|Original buyer|New name|test-token/);
+  const manifest=JSON.parse(Buffer.from(unzipSync(readFileSync(zip))['manifest.json']).toString());
+  assert.equal(manifest.version,1);
+  assert.equal(manifest.schemaVersion,21);
+  assert.doesNotMatch(JSON.stringify(manifest),/Private|Original buyer|New name|test-token/);
+  await target.native.backup.restoreBackup(target.app.store,preview);
+  await target.restart();
+  const restored=target.app.store,after=await read(target.app);
+  for(const table of ['orders','order_items','order_item_arrivals','order_internal_notes','shop_arrival_settings','customers','order_customers',
+    'prepayment_accounts','prepayment_entries','order_credit_events','order_costs','order_item_costs','order_payment_snapshots',
+    'notice_files','financial_locks','financial_lock_events','quota_events','status_history','drafts']) {
+    assert.deepEqual(after[table],before[table],table);
+  }
+  assert.deepEqual((await restored.openCurrencyDraft()).customer,customer);
+  assert.equal((await restored.getCustomer(c.id)).orders.every(o=>o.buyer_identifier==='Original buyer'),true);
+  const accounts=(await restored.getPrepayments(c.id)).accounts;
+  for(const [code,report] of expected) {
+    assert.deepEqual(await restored.getBusinessOverview(code,'2026-10'),report);
+    const unit=['JPY','KRW'].includes(code)?1:100;
+    assert.equal(accounts.find(a=>a.currency===code).balance,({HKD:130,CNY:70,TWD:170,JPY:170,KRW:170})[code]*unit);
+  }
+  const doc=await restored.getPaymentRequest(linkId);
+  assert.equal(doc.payment.confirmation.totalMinor,6000);
+  assert.doesNotMatch(noticeSourceKey(doc),/Private|unit_cost|freight|balance_after/);
+  assert.equal(hash(noticeSourceKey({...doc,orderRevision:1})),pngFile.row.dataHash);
+  const media=join(target.native.documents,'ordermori','restored',after.backup_state[0].media_generation,pngFile.row.relativePath);
+  assert.deepEqual(readFileSync(media),png);
+  await assert.rejects(restored.handoffNoticeFile(pngFile.row,()=>assert.fail('stale PNG'),()=>true));
+  await restored.changeStatus(linkId,3,'cancel','');
+  assert.equal((await restored.getPrepayments(c.id)).accounts[0].balance,17000);
+  await assert.rejects(restored.changeStatus(linkId,4,'cancel',''));
+  const blocked=await target.preview(zip);
+  assert.match(blocked.blockedReason,/缺少本機已確認的預付款交易/);
+  await assert.rejects(target.native.backup.restoreBackup(restored,blocked,true),/缺少本機已確認的預付款交易/);
+  assert.equal((await restored.getPrepayments(c.id)).accounts[0].balance,17000);
+});
+
+for(const version of [17,18,19,20]) test('[A5] v'+version+' ZIP upgrades only staging, preserves applicable data and cannot rewind later deposits',async t=>{
+  const f=await setup(t,version),s=f.app.store,target=await setup(t);
+  const c=version>=18?await businessCustomer(s):null;
+  if(version>=19) await fund(s,c,'HKD');
+  if(version===20) await appliedOrder(s,c,'HKD',100);
+  else await order(f.app);
+  const snapshot=join(f.app.dir,'before.sqlite');
+  f.app.db.prepare('VACUUM INTO ?').run(snapshot);
+  const before=await read(f.app);
+  const zip=await makeZip(f.app.dir,snapshot,{...await validateDataAsync(before,sha256),schemaVersion:version});
+  const original=hash(readFileSync(zip));
+  await target.restore(zip);
+  await target.restart();
+  const after=await read(target.app);
+  for(const table of ['customers','orders','order_customers','prepayment_accounts','prepayment_entries','order_credit_events','financial_locks','order_costs'])
+    assert.deepEqual(after[table],before[table],table);
+  assert.equal(after.order_costs.length,0);
+  const store=target.app.store;
+  await fund(store,c??await businessCustomer(store),'CNY');
+  const local=await read(target.app),preview=await target.preview(zip);
+  assert.match(preview.blockedReason,/缺少本機已確認的預付款交易/);
+  await assert.rejects(target.native.backup.restoreBackup(store,preview,true),/缺少本機已確認的預付款交易/);
+  assert.deepEqual(await read(target.app),local);
+  assert.equal(hash(readFileSync(zip)),original);
+});
+
+test('[A5] ZIP with valid digest but missing settlement creation evidence or cancellation event fails inspection',async t=>{
+  const f=await setup(t),s=f.app.store,c=await businessCustomer(s),target=await setup(t);
+  await fund(s,c,'HKD');
+  const {id}=await appliedOrder(s,c,'HKD',40);
+  await s.changeStatus(id,1,'cancel','');
+  const summary=await validateDataAsync(await read(f.app),sha256);
+  const before=await read(target.app);
+  for(const sql of ["DELETE FROM status_history WHERE to_value='cancelled'","UPDATE status_history SET recorded_at='2026-10-05T00:00:00Z' WHERE from_value='draft'"]) {
+    const snapshot=join(f.app.dir,randomUUID()+'.sqlite');
+    f.app.db.prepare('VACUUM INTO ?').run(snapshot);
+    const raw=new DatabaseSync(snapshot);
+    try {raw.exec(sql);} finally {raw.close();}
+    const archive=await makeZip(f.app.dir,snapshot,summary);
+    await assert.rejects(target.preview(archive),/預付款帳戶或交易歸屬無效/);
+    assert.deepEqual(await read(target.app),before);
+  }
+});
+
+test('[A5] restore interrupt after inserting returned credit and costs rolls back balances, locks, quota and guards',async t=>{
+  const f=await setup(t),s=f.app.store,c=await businessCustomer(s);
+  await fund(s,c,'HKD');
+  const {id}=await appliedOrder(s,c,'HKD',100);
+  const first=await s.getOrderCosts(id);
+  const saved=await s.saveOrderCosts({...first,freight:0,items:first.items.map(i=>({...i,unit:1200}))});
+  const target=await setup(t);
+  await target.restore(await f.save());
+  await target.restart();
+  await s.changeStatus(id,2,'refund','full return');
+  await s.saveOrderCosts({...saved,orderRevision:3,freight:300});
+  const zip=await f.save(),preview=await target.preview(zip);
+  assert.equal(preview.blockedReason,undefined);
+  assert.equal(preview.impact.costs,1);
+  const before=await read(target.app),adapter=target.app.adapter;
+  let hit=false;
+  const interrupted=newStore({...adapter,async run(sql,params){
+    const result=await adapter.run(sql,params);
+    if(sql.startsWith('INSERT INTO order_item_costs')) {hit=true;throw Error('cost write interrupted');}
+    return result;
+  }});
+  await assert.rejects(target.native.backup.restoreBackup(interrupted,preview,true),{code:'backup'});
+  assert.equal(hit,true);
+  assert.deepEqual(await read(target.app),before);
+  assert.throws(()=>target.app.db.exec('DELETE FROM order_credit_events'),/immutable credit/);
+  assert.throws(()=>target.app.db.exec('DELETE FROM prepayment_entries'),/immutable prepayment/);
+  assert.throws(()=>target.app.db.exec('DELETE FROM financial_locks'),/permanent/);
+  await target.native.backup.restoreBackup(target.app.store,preview,true);
+  await target.restart();
+  const after=await read(target.app);
+  assert.equal(after.prepayment_accounts[0].balance,17000);
+  assert.equal(after.order_costs[0].freight,300);
+  assert.equal(after.order_credit_events.length,2);
+  assert.equal(after.financial_lock_events.length,2);
+  assert.equal(after.quota_events.length,1);
+});
+
+test('[A5] valid preview cannot restore after a new local posting even with overwrite approval',async t=>{
+  const f=await setup(t),s=f.app.store,c=await businessCustomer(s);
+  await fund(s,c,'JPY');
+  const preview=await f.preview(await f.save());
+  assert.equal(preview.blockedReason,undefined);
+  await appliedOrder(s,c,'JPY',40);
+  const before=await read(f.app);
+  await assert.rejects(f.native.backup.restoreBackup(s,preview,true),/缺少本機已確認的預付款交易/);
+  assert.deepEqual(await read(f.app),before);
+});
+
+test('[A5] omitted paid order retains identity and cannot acquire a retroactive prepayment on a later restore',async t=>{
+  const f=await setup(t),s=f.app.store,c=await businessCustomer(s);
+  await fund(s,c,'HKD');
+  const d=await s.openCurrencyDraft();
+  const original=await f.save(),fork=await setup(t);
+  await fork.restore(original);
+  await fork.restart();
+  // Restoring retains the real current quota month. Advance the synthetic
+  // clock for this branch as well rather than backdating another creation.
+  const now=new Date(Math.max(Date.now(),Date.parse(DATE))).toISOString();
+  fork.app.store=new OrderStore(fork.app.adapter,randomUUID,()=>now);
+  const {id}=await appliedOrder(fork.app.store,c,'HKD',40);
+  const input=currencyOrderInput({...d.input,buyer:c.name,items:[{id:'line',name:'Product',quantity:'2',price:'50'}]},'HKD');
+  const ordinary=await s.createCurrencyOrder(d.requestId,input,{customerId:c.id});
+  assert.notEqual(ordinary,id);
+  await s.changeStatus(ordinary,1,'mark_paid','');
+  const earlier=await f.preview(original);
+  assert.equal(earlier.impact.customers,1);
+  await f.native.backup.restoreBackup(s,earlier,true);
+  await f.restart();
+  const before=await read(f.app);
+  assert.equal(before.orders.length,0);
+  assert.equal(before.financial_locks.length,1);
+  const preview=await f.preview(await fork.save());
+  assert.match(preview.blockedReason,/付款或退款資料存在衝突/);
+  await assert.rejects(f.native.backup.restoreBackup(f.app.store,preview,true),rejected);
+  assert.deepEqual(await read(f.app),before);
 });

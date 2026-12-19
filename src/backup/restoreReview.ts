@@ -7,6 +7,7 @@ export interface ManagementImpact {
   readonly arrivals: Counts;
   readonly notes: Counts;
   readonly settings: Counts;
+  readonly costs?: number;
   readonly customers?: number;
   readonly cancellations?: number;
   readonly total: number;
@@ -61,8 +62,23 @@ export function managementImpact(local: BackupData, incoming: BackupData): Manag
     const next=links.get(row.order_id);
     if (next?.customer_id!==row.customer_id || next?.shop_id!==row.shop_id) affected.add(String(row.customer_id));
   }
-  const total = affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
-  return Object.freeze({ arrivals,notes,settings,...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
+  // A backup can add a link to an existing free-text order, including a
+  // different customer with the same display name.
+  const priorOrders=new Set(local.orders.map(o=>o.id));
+  const linked=new Set(local.order_customers.map(c=>c.order_id));
+  for(const row of incoming.order_customers) {
+    if(priorOrders.has(row.order_id)&&!linked.has(row.order_id)) affected.add(String(row.customer_id));
+  }
+  const costOrders=new Set<string>();
+  for(const [table,key] of [['order_costs','order_id'],['order_item_costs','item_id']] as const) {
+    const incomingRows=new Map((incoming[table]??[]).map(row=>[row[key],row]));
+    for(const row of local[table]??[]) {
+      const next=incomingRows.get(row[key]);
+      if(!next || Object.keys(row).some(k=>row[k]!==next[k])) costOrders.add(String(row.order_id));
+    }
+  }
+  const total = costOrders.size + affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
+  return Object.freeze({ arrivals,notes,settings,...(costOrders.size?{costs:costOrders.size}:{}),...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
 }
 
 // Bind both complete validated snapshots, including unchanged records. Keep the

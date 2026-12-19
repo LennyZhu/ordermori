@@ -1,3 +1,4 @@
+import { reviewEditedCosts } from './costs.ts';
 import { countChars, DomainError } from '../domain/model.ts';
 import type { Order, OrderItem, FormItem, evaluate } from '../domain/model.ts';
 import type { DatabasePort } from './store.ts';
@@ -117,4 +118,5 @@ export async function reconcileItems(db: DatabasePort, order: Order, input: Form
         WHERE id=? AND order_id=? AND shop_id=?`, [position,line.name,line.quantity,line.price,line.lineTotal,prior.id,id,shop]);
     }
   }
+  await reviewEditedCosts(db,order,existing,now);
 }

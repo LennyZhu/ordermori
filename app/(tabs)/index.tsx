@@ -88,9 +88,13 @@ export default function OrdersScreen() {
             <Text accessibilityRole="header" style={e.pageTitle} numberOfLines={expandedHeader ? undefined : 2} ellipsizeMode="tail">
               {data?.shop.name.trim() || tr("我的店舖")}
             </Text>
-            <View style={{alignSelf:'flex-start'}}><TextAction title={tr('客戶管理')} icon="people-outline" onPress={()=>router.push('/customers')}/></View>
+
           </View>
           <View style={[h.primaryAction, expandedHeader && h.expandedAction]}><ActionButton title={t('newOrder')} icon="add" disabled={!data} onPress={create} /></View>
+        </View>
+        <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
+          <TextAction title={tr('客戶管理')} icon="people-outline" onPress={()=>router.push('/customers')}/>
+          <TextAction title={tr('經營概況')} icon="stats-chart-outline" onPress={()=>router.push('/business')}/>
         </View>
         {data && !data.shop.name.trim() && <View style={{ alignSelf: 'flex-start' }}><TextAction title={tr("設定店舖名稱")} icon="create-outline" onPress={() => router.push('/shop')} /></View>}
         <View style={{ flexDirection: 'row', gap: 10 }}>

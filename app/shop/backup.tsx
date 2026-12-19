@@ -16,6 +16,7 @@ function impactMessage({impact}: BackupPreview) {
   if (!impact?.total) return '';
   const {arrivals,notes,settings} = impact;
   return [
+    ...(impact.costs ? [tr`將取代或移除 ${impact.costs} 張訂單的成本資料。`] : []),
     ...(impact.customers ? [tr`將取代或移除 ${impact.customers} 位客戶的資料或訂單關聯。`] : []),
     ...(impact.cancellations ? [tr`有 ${impact.cancellations} 張訂單的恢復或移除紀錄不同。還原後，訂單可能重新出現、隱藏或回到取消狀態。`] : []),
     tr`到貨紀錄：刪除 ${arrivals.removed}，覆寫 ${arrivals.replaced}`,
@@ -44,7 +45,7 @@ export default function BackupScreen() {
     finally { lock.current = false; if (alive.current) setBusy(''); }
   }
   function build() {
-    Alert.alert(tr("建立未加密備份"), tr('備份包含完整訂單、收款資料及可能含存取權杖的付款連結，檔案未加密。請只儲存到可信位置，不要把完整備份傳給客人。'), [
+    Alert.alert(tr("建立未加密備份"), tr('備份未加密，包含客戶聯絡資料、內部備註、預付款流水、訂單成本、收款資料及可能含存取權杖的付款連結。請只儲存到可信位置，不要把完整備份傳給客人。'), [
       { text:tr("取消"),style:'cancel' }, { text:tr("建立備份"),onPress:() => { void run("正在建立及核對備份…",async() => {
         const preview = await createBackup(store); await releaseBackup(createdRef.current); createdRef.current = preview;
         if (alive.current) { setCreated(preview); setLast(preview.createdAt); setMessage('備份已在本機建立並核對。請繼續儲存到「檔案」。'); }
@@ -52,7 +53,7 @@ export default function BackupScreen() {
     ]);
   }
   function restore() {
-    if (!selected || lock.current) return;
+    if (!selected || selected.blockedReason || lock.current) return;
     const impact = impactMessage(selected);
     const warning = tr("還原將取代此裝置現有的店舖及訂單資料，建議先建立備份。常用商品庫亦會取代；舊備份沒有商品時還原為空庫。不合併訂單、不恢復 Pro，保留本機與備份已知的月度建立記錄，用量不回退。");
     Alert.alert(tr("取代此裝置的資料？"),impact ? [impact,warning].join('\n\n') : warning,[
@@ -65,9 +66,9 @@ export default function BackupScreen() {
   }
   return <SafeAreaView edges={['left','right','bottom']} style={s.page}><ScrollView contentContainerStyle={e.content}>
     <View style={{gap:8}}><View style={e.row}><Ionicons name="folder-open-outline" size={22} color={color.ink}/><Text style={e.sectionTitle}>{tr`把資料留在自己手上`}</Text></View>
-      <Text style={e.body}>{tr`將店舖、訂單、常用商品、草稿、收款原圖及本機付款通知，保存為一份完整備份。`}</Text>
+      <Text style={e.body}>{tr`完整備份包含店舖、訂單、客戶、預付款、成本、常用商品、草稿、收款原圖及本機付款通知。`}</Text>
       <Text style={e.caption}>{tr`備份未加密，可能包含買家及收款資料。校驗可檢查損壞，不能證明來源可信。請只還原你信任的備份。`}</Text></View>
-    <Text style={e.caption}>{tr('備份包含完整訂單、收款資料及可能含存取權杖的付款連結，檔案未加密。請只儲存到可信位置，不要把完整備份傳給客人。')}</Text>
+    <Text style={e.caption}>{tr('備份未加密，包含客戶聯絡資料、內部備註、預付款流水、訂單成本、收款資料及可能含存取權杖的付款連結。請只儲存到可信位置，不要把完整備份傳給客人。')}</Text>
     <View style={{gap:10}}><ActionButton title={tr("建立備份")} icon="archive-outline" busy={!!busy && busy.startsWith('正在建立')} disabled={!!busy} onPress={build}/>
       <ActionButton title={tr("從備份還原")} icon="document-outline" secondary disabled={!!busy} onPress={() => { void run("正在只讀檢查備份…",async() => {
         const preview=await chooseBackup(store);
@@ -83,12 +84,14 @@ export default function BackupScreen() {
       <ActionButton secondary title={tr("儲存到檔案")} icon="share-outline" disabled={!!busy} onPress={() => { void run("正在開啟系統面板…",async() => setMessage(await exportBackup(created))); }}/>
       <Text style={e.caption}>{tr`在系統面板選擇「儲存到檔案」，可選 Files、iCloud Drive 或你提供的其他位置。關閉／取消面板不代表已儲存。`}</Text></View>}
     {selected && <View style={{gap:12}}><View style={e.divider}/><SectionHeading title={tr("還原前確認")}/><Summary preview={selected}/>
+      {selected.blockedReason?<ErrorNotice message={trMessage(selected.blockedReason)}/>:<>
       {!!selected.impact?.total && <Text style={e.body}>{impactMessage(selected)}</Text>}
       <Text style={e.body}>{tr`還原將取代此裝置現有的店舖及訂單資料。`}</Text>
       <Text style={e.caption}>{tr`完整備份包含客戶預付款及交易備註。缺少本機已確認交易或紀錄有衝突時，無法還原。`}</Text>
       <Text style={e.caption}>{tr`本機會保留已知的付款及退款證據。若備份的訂單紀錄與這些證據衝突，整份備份將無法還原。`}</Text>
       <Text style={e.caption}>{tr`常用商品庫會一併取代；舊備份沒有商品時還原為空庫。保留各月已知建立記錄及最高月份，不因還原重發額度。備份不授予 Pro；卸載或完全抹除後無法保證保留用量。`}</Text>
       <ActionButton title={tr("檢查並確認還原")} danger secondary disabled={!!busy} onPress={restore}/>
+      </>}
       <ActionButton title={tr("取消還原")} secondary disabled={!!busy} onPress={() => { void releaseBackup(selectedRef.current).catch(() => undefined); selectedRef.current=null; setSelected(null); setMessage('已取消還原，現有資料未變更。'); }}/></View>}
     <View style={e.divider}/><Text style={e.caption}>{tr`替換還原，不合併訂單。支援本 App 的 .ordermori.zip 及舊版 .ordermori 備份；目前上限 256 MB、512 個檔案。請保持 App 開啟直到完成。`}</Text>
   </ScrollView></SafeAreaView>;
@@ -97,6 +100,12 @@ function Summary({preview}:{preview:BackupPreview}) {
   useLanguage();
   return <View style={[e.surface,e.inset]}><AmountRow label={tr("備份日期")} value={date(preview.createdAt)}/><View style={e.divider}/>
     <AmountRow label={tr("訂單 / 商品項目")} value={`${preview.summary.orders} / ${preview.summary.items}`}/><AmountRow label={tr("常用商品")} value={tr`${preview.summary.products ?? 0} 件`}/><AmountRow label={tr("實際圖片檔案")} value={tr`${preview.summary.media} 個`}/>
+    {preview.business && <>
+      <AmountRow label={tr('客戶檔案')} value={String(preview.business.customers)}/>
+      <AmountRow label={tr('預付款交易（含抵扣及返還）')} value={String(preview.business.entries)}/>
+      <AmountRow label={tr('曾抵扣預付款的訂單')} value={String(preview.business.applications)}/>
+      <AmountRow label={tr('成本紀錄（訂單）')} value={String(preview.business.costs)}/>
+    </>}
     <AmountRow label={tr("累計已建立訂單")} value={tr`${preview.summary.createdCount} 張`}/>
     {preview.summary.quotaPeriod && <><AmountRow label={tr('已記錄額度月份')} value={preview.summary.quotaPeriod}/><AmountRow label={tr('該月已建立訂單')} value={`${preview.summary.quotaUsed} / ${FREE_LIMIT}`}/></>}
     <AmountRow label={tr("備份包大小")} value={`${(preview.bytes/1024/1024).toFixed(1)} MB`}/></View>;
