@@ -14,6 +14,7 @@ export default function RootLayout() {
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="settings/index" options={{ title: tr('設定') }} />
       <Stack.Screen name="customers/index" options={{ title: tr('客戶管理') }} />
+      <Stack.Screen name="customers/prepayments" options={{ title: tr('預付款及交易紀錄') }} />
       <Stack.Screen name="customers/[id]" options={{ title: tr('客戶詳情') }} />
       <Stack.Screen name="order/new" options={{ title: tr("新增訂單") }} />
       <Stack.Screen name="order/[id]" options={{ title: tr("訂單詳情") }} />

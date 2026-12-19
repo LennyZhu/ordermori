@@ -85,6 +85,7 @@ export default function BackupScreen() {
     {selected && <View style={{gap:12}}><View style={e.divider}/><SectionHeading title={tr("還原前確認")}/><Summary preview={selected}/>
       {!!selected.impact?.total && <Text style={e.body}>{impactMessage(selected)}</Text>}
       <Text style={e.body}>{tr`還原將取代此裝置現有的店舖及訂單資料。`}</Text>
+      <Text style={e.caption}>{tr`完整備份包含客戶預付款及交易備註。缺少本機已確認交易或紀錄有衝突時，無法還原。`}</Text>
       <Text style={e.caption}>{tr`本機會保留已知的付款及退款證據。若備份的訂單紀錄與這些證據衝突，整份備份將無法還原。`}</Text>
       <Text style={e.caption}>{tr`常用商品庫會一併取代；舊備份沒有商品時還原為空庫。保留各月已知建立記錄及最高月份，不因還原重發額度。備份不授予 Pro；卸載或完全抹除後無法保證保留用量。`}</Text>
       <ActionButton title={tr("檢查並確認還原")} danger secondary disabled={!!busy} onPress={restore}/>

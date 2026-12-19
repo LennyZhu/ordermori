@@ -10,7 +10,7 @@ import { useLanguage } from '../../src/i18n/react';
 import { CustomerForm } from '../../src/ui/Customers';
 import { dateText, ErrorNotice, Loading, s } from '../../src/ui/common';
 import { orderMoney } from '../../src/ui/currencyPresentation';
-import { OrderStates, SectionHeading, TextAction, e } from '../../src/ui/editorial';
+import { ActionButton, OrderStates, SectionHeading, TextAction, e } from '../../src/ui/editorial';
 
 export default function CustomerDetail() {
   useLanguage();
@@ -40,6 +40,8 @@ export default function CustomerDetail() {
           {!!customer.contact && <Text selectable style={e.body}>{customer.contact}</Text>}
           {!!customer.note && <View style={[e.surface,e.inset]}><Text style={e.fieldLabel}>{tr('店主內部備註')}</Text>
             <Text selectable style={e.body}>{customer.note}</Text></View>}
+          <ActionButton title={tr('預付款及交易紀錄')} icon="wallet-outline" secondary
+            onPress={()=>router.push({pathname:'/customers/prepayments',params:{id}})}/>
           <SectionHeading title={tr`歷史訂單（${orders.length}）`}/>
           <Text style={e.caption}>{tr`待付款 ${unpaid} 張 · 待發貨／交付 ${pending} 張`}</Text>
           {!!error && <ErrorNotice message={trMessage(error)}/>}

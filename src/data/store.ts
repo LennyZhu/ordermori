@@ -1,3 +1,5 @@
+import { PREPAYMENT_MIGRATION, postEntry, readAccounts } from './prepayments.ts';
+import type { Posting } from './prepayments.ts';
 import { CUSTOMER_MIGRATION, validateCustomer } from './customers.ts';
 import type { Customer, CustomerInput } from './customers.ts';
 import { eligibleCancellation, REMOVAL_MIGRATION, visibleOrder } from './cancelledOrders.ts';
@@ -158,7 +160,12 @@ export class OrderStore {
         }
         if (activeVersion === REMOVAL_MIGRATION.version) {
           await this.db.exec(CUSTOMER_MIGRATION.sql);
-          await this.db.exec(`PRAGMA user_version=${CUSTOMER_MIGRATION.version}`);
+          activeVersion=CUSTOMER_MIGRATION.version;
+          await this.db.exec(`PRAGMA user_version=${activeVersion}`);
+        }
+        if (activeVersion === CUSTOMER_MIGRATION.version) {
+          await this.db.exec(PREPAYMENT_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${PREPAYMENT_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -211,9 +218,26 @@ export class OrderStore {
       return this.ownedCustomer(id,shop);
     });
   }
+  async getPrepayments(customerId:string) {
+    return this.enqueue(()=>this.atomic(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const customer=await this.ownedCustomer(customerId,shop);
+      return {customer,accounts:await readAccounts(this.db,shop,customerId)};
+    }));
+  }
+  async recordPrepayment(value:Posting) {
+    const input={...value};
+    return this.manage(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const customer=await this.ownedCustomer(input.customerId,shop);
+      if(input.shopId!==shop || input.customerRevision!==customer.revision) conflict();
+      return postEntry(this.db,shop,input,this.now());
+    });
+  }
   private async customerInUse(id:string,shop:string) {
     const draft=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE shop_id=? AND is_active=1',[shop]);
     if (draft && this.currencyDraftRow(draft).customerId===id) return true;
+    if (await this.db.first('SELECT 1 FROM prepayment_accounts WHERE shop_id=? AND customer_id=? LIMIT 1',[shop,id])) return true;
     // Removed orders still own their historical links.
     return !!await this.db.first('SELECT 1 FROM order_customers WHERE shop_id=? AND customer_id=? LIMIT 1',[shop,id]);
   }
@@ -223,7 +247,7 @@ export class OrderStore {
       const customer=await this.ownedCustomer(id,shop);
       if (customer.revision!==revision) conflict();
       if (await this.customerInUse(id,shop))
-        throw new DomainError('locked','客戶仍有草稿或歷史訂單，無法刪除。');
+        throw new DomainError('locked','客戶仍有草稿、歷史訂單或預付款紀錄，無法刪除。');
       await this.db.run('DELETE FROM customers WHERE shop_id=? AND id=?',[shop,id]);
     });
   }

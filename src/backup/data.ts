@@ -1,3 +1,5 @@
+import { PREPAYMENT_MIGRATION, reconcile } from '../data/prepayments.ts';
+import type { Account, Entry } from '../data/prepayments.ts';
 import { CUSTOMER_MIGRATION, validateCustomer } from '../data/customers.ts';
 import type { Customer } from '../data/customers.ts';
 import { eligibleCancellation, validOrderHistory, REMOVAL_MIGRATION } from '../data/cancelledOrders.ts';
@@ -34,7 +36,9 @@ export const BASE_TABLES = ['shops', 'app_state', 'orders', 'order_items', 'draf
 const MANAGEMENT_TABLES = ['order_item_arrivals','order_internal_notes','shop_arrival_settings'] as const;
 const V16_TABLES = [...BASE_TABLES,...MANAGEMENT_TABLES] as const;
 const CUSTOMER_TABLES = ['customers','order_customers'] as const;
-export const TABLES = [...V16_TABLES,...CUSTOMER_TABLES] as const;
+const V18_TABLES = [...V16_TABLES,...CUSTOMER_TABLES] as const;
+const PREPAYMENT_TABLES = ['prepayment_accounts','prepayment_entries'] as const;
+export const TABLES = [...V18_TABLES,...PREPAYMENT_TABLES] as const;
 export type Table = typeof TABLES[number];
 export type Row = Record<string, string | number | null>;
 export type BackupData = Record<Table, Row[]> & Partial<FinancialLedger>;
@@ -70,7 +74,7 @@ export async function checkSchema(db: DatabasePort, reference: () => Promise<{ d
   // references. Do not blanket-ignore sqlite_* or arbitrary SQL-NULL objects.
   const actual = await schemaObjects(db);
   // v17 adds one index. v18 adds two tables, three autoindexes and a lookup index.
-  const objectLimit = version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
+  const objectLimit = version >= PREPAYMENT_MIGRATION.version ? 115 : version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
   if (actual.length > objectLimit || actual.some(o => o.sql !== null && o.sql.length > 30000)) {
     diagnose?.(schemaDiagnostic(version,'limits',[{type:'database',name:'sqlite_master',tbl_name:'',rule:'schema_limit',reason:'Schema object count or SQL length exceeds the limit.'}]));
     failBackup('備份資料庫結構不支援。');
@@ -150,6 +154,8 @@ export async function readBackupData(db: Pick<DatabasePort,'first'|'all'|'sha256
   else for (const name of MANAGEMENT_TABLES) data[name] = [];
   if (version >= CUSTOMER_MIGRATION.version) tables.push(...CUSTOMER_TABLES);
   else for (const name of CUSTOMER_TABLES) data[name] = [];
+  if (version >= PREPAYMENT_MIGRATION.version) tables.push(...PREPAYMENT_TABLES);
+  else for (const name of PREPAYMENT_TABLES) data[name] = [];
   for (const table of tables) {
     const count = await db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table}`);
     rows += count!.n; if (rows > LIMITS.rows) failBackup('備份記錄超出目前可安全還原的上限。');
@@ -265,6 +271,11 @@ function validateStructure(data: BackupData): BackupSummary {
   if (state.id !== 1 || state.active_shop_id !== shop.id || typeof state.profile_id !== 'string' || !state.profile_id || data.backup_state[0].id !== 1 || (data.backup_state[0].media_generation !== '' && !/^[a-f0-9-]{36}$/.test(String(data.backup_state[0].media_generation)))) failBackup('備份檔案設定無效。');
   for (const table of BASE_TABLES) for (const row of data[table]) if ('shop_id' in row && row.shop_id !== shop.id) failBackup('備份含不一致的店舖歸屬。');
   const customerIds=validateCustomers(data,shop.id);
+  for (const table of PREPAYMENT_TABLES) {
+    if (!Array.isArray(data[table]) || data[table].some(row=>row.shop_id!==shop.id || !customerIds.has(row.customer_id)))
+      failBackup('預付款帳戶或交易歸屬無效。');
+  }
+  reconcile(data.prepayment_accounts as unknown as Account[],data.prepayment_entries as unknown as Entry[]);
   validateManagement(data);
   validateFinancialLocks(data.orders, data.status_history);
   validateCancellationHistory(data);
@@ -406,6 +417,14 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
       append = additions;
     }
     // Financial conflicts always take precedence over a stale or missing confirmation.
+    // A validated, contiguous incoming account must contain every previously
+    // confirmed entry at its original position, even for zero balances.
+    const entries=new Map(imported.prepayment_entries.map(row=>[row.id,row]));
+    for (const localEntry of current.prepayment_entries) {
+      const next=entries.get(localEntry.id);
+      if (!next || Object.keys(localEntry).some(k=>next[k]!==localEntry[k]))
+        failBackup('備份缺少本機已確認的預付款交易或紀錄有衝突，無法還原。');
+    }
     await verifyRestore(current,imported,ledgerDigest,approval);
     const count = Math.max(Number(local.created_count), Number(incoming.created_count));
     const seq = Math.max(Number(local.order_number_seq), Number(incoming.order_number_seq));
@@ -421,7 +440,9 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
     if (writable!.user_version < REMOVAL_MIGRATION.version && data.status_history.some(e=>e.from_value==='cancelled'))
       failBackup('請更新 App 後再還原。');
     if (writable!.user_version < CUSTOMER_MIGRATION.version && CUSTOMER_TABLES.some(table=>data[table].length)) failBackup('請更新 App 後再還原。');
-    const replaceTables = writable!.user_version >= CUSTOMER_MIGRATION.version ? TABLES :
+    if (writable!.user_version < PREPAYMENT_MIGRATION.version && PREPAYMENT_TABLES.some(table=>data[table].length)) failBackup('請更新 App 後再還原。');
+    const replaceTables = writable!.user_version >= PREPAYMENT_MIGRATION.version ? TABLES :
+      writable!.user_version >= CUSTOMER_MIGRATION.version ? V18_TABLES :
       writable!.user_version >= ARRIVAL_MIGRATION.version ? V16_TABLES : BASE_TABLES;
     if (replaceTables === BASE_TABLES && MANAGEMENT_TABLES.some(table => data[table].length)) failBackup('請更新 App 後再還原。');
     for (const table of [...replaceTables].reverse()) await db.exec(`DELETE FROM ${table}`);

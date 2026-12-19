@@ -27,11 +27,12 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       useEffect: (...args) => hooks.effect(...args),
       useRef: current => hooks.value(() => ({ current })),
       useState: initial => {
-        const slot = hooks.value(() => ({ current: initial }));
+        const slot = hooks.value(() => ({ current: typeof initial==='function'?initial():initial }));
         return [slot.current, value => { slot.current = typeof value === 'function' ? value(slot.current) : value; }];
       },
     },
-    'react-native': { ...native, FlatList:'FlatList', ActivityIndicator:'ActivityIndicator',
+    'expo-crypto': { randomUUID:()=>crypto.randomUUID() },
+    'react-native': { ...native, Keyboard:{dismiss:()=>{}}, FlatList:'FlatList', ActivityIndicator:'ActivityIndicator',
       ActionSheetIOS:{showActionSheetWithOptions:(...args)=>alerts.push(args)}, Alert: { alert: (...args) => alerts.push(args) }, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
       useWindowDimensions: () => ({ fontScale: 2 }), Linking: { openURL: async url => { opened.push(url); } } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ bottom: 34 }) },
@@ -53,6 +54,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       if (name.endsWith('/AppProvider')) return { useApp: () => ({ store, restoreData:backup?.restoreData, version: changes?.version }), AppProvider: 'AppProvider' };
       if (name.endsWith('/usePro')) return { usePro: () => pro };
       if (name.endsWith('/proNative')) return { proEntitlements: changes?.entitlements };
+      if (name.endsWith('/CurrencyChoices')) return {CurrencyChoices:'CurrencyChoices'};
       if (name.endsWith('/OrderManagement')) return load('src/ui/OrderManagement.tsx');
       for (const component of ['OrderPaymentSection','ProductEditorModal','PaymentRequestActions']) {
         if (name.endsWith('/'+component)) return { [component]:component };
@@ -542,6 +544,41 @@ test('[140] order home opens customers and quick creation returns an explicit se
     await s.getShopArrivalSettings(); await settle();
     assert.equal(selected.name,'Buyer');
     assert.equal((await s.getCustomer(selected.id)).orders.length,0);
+  }
+  await translations('zh-HK');
+});
+
+test('[140 A2] bilingual prepayment review needs confirmation and double taps post only once',async t=>{
+  for(const locale of ['zh-HK','en']){
+    const f=await fixture(),s=f.store,alerts=[],changes={version:0};
+    t.after(()=>f.db.close());
+    const c=await s.saveCustomer({name:'Buyer'});
+    await translations(locale);
+    const screen=ui({store:s,orderId:c.id,changes,alerts});
+    const page=screen.mount(screen.load('app/customers/prepayments.tsx').default);
+    page(); await s.getShopArrivalSettings(); await settle();
+    const header=()=>find(page(),n=>n.type==='FlatList').props.ListHeaderComponent;
+    const zh=locale==='zh-HK';
+    assert.equal(title(header(),zh?'登記退回預付款':'Record refund').props.disabled,true);
+    title(header(),zh?'登記收到預付款':'Record prepayment').props.onPress();
+    const sheet=find(page(),n=>n.type.name==='PostingSheet'),form=screen.mount(sheet.type,sheet.props);
+    find(form(),n=>n.props.keyboardType==='decimal-pad').props.onChangeText('12.34');
+    find(form(),n=>n.props.maxLength===10).props.onChangeText('2026-10-01');
+    const review=()=>title(form(),zh?'核對交易':'Review transaction').props.onPress();
+    review();
+    const [,message,buttons]=alerts.pop();
+    assert.match(message,/Buyer/);
+    assert.match(message,/HKD.*12\.34/);
+    assert.ok(buttons.some(b=>b.style==='cancel'));
+    const account=async()=> (await s.getPrepayments(c.id)).accounts[0];
+    assert.equal((await account()).balance,0);
+    review();
+    const confirm=alerts.pop()[2].find(b=>b.onPress);
+    confirm.onPress(); confirm.onPress();
+    await settle();
+    const result=await account();
+    assert.equal(result.balance,1234);
+    assert.equal(result.entries.length,1);
   }
   await translations('zh-HK');
 });
