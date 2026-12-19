@@ -19,15 +19,20 @@ import type { OrderProductSeed } from '../../src/ui/productCurrencyEditor';
 import { noticeStateReason } from '../../src/domain/notice';
 import { PaymentRequestActions } from '../../src/ui/PaymentRequestActions';
 
-function actionTitle(action: Action, order: Order) {
+type DetailAction = Action | 'restore' | 'remove';
+function actionTitle(action: DetailAction, order: Order) {
+  if (action === 'restore') return tr('恢復訂單');
+  if (action === 'remove') return tr('移除訂單');
   return { mark_paid: tr("手動確認已收款"), correct_payment: tr("糾正誤標付款"), fulfill: order.shipping_method === 'pickup' ? tr("登記已交付") : tr("登記已發貨"), refund: tr("登記整單退款"), cancel: tr("取消訂單") }[action];
 }
-function actionDescription(action: Action, order: CurrencyOrder) {
+function actionDescription(action: DetailAction, order: CurrencyOrder) {
+  if (action === 'restore') return tr`恢復 ${order.order_number} 後可繼續編輯及跟進。原有紀錄會保留，不會再次扣減額度。`;
+  if (action === 'remove') return tr`移除 ${order.order_number} 後，訂單會從列表及搜尋中隱藏，無法在 App 內直接復原。資料仍保留在本機及完整備份中，已用額度不會退還。`;
   if (action === 'mark_paid') return tr`請先在收款渠道核對已收到整單 ${orderMoney(order.total_cents,order.currency)}。OrderMori 不會自動核實到帳。確認後金額及對外資料永久鎖定，糾正誤標也不解鎖。`;
   if (action === 'correct_payment') return tr("僅適用於誤標，請填寫原因。不能用此操作代替真實退款；改回未付款後，金額仍永久鎖定。");
   if (action === 'fulfill') return order.shipping_method === 'pickup' ? tr("請確認已實際完成面交。登記後不能反向改回待履約。") : tr("請確認已實際寄出商品。這不代表物流已簽收，登記後不能反向改回待履約。");
   if (action === 'refund') return tr`請先在 App 外完成整單退款 ${orderMoney(order.total_cents,order.currency)}，再登記結果。本 App 不會發起退款；原金額及已發貨／交付事實會保留。不支援部分退款。`;
-  return tr`取消 ${order.order_number}（${orderMoney(order.total_cents,order.currency)}）後會保留全部紀錄，不能重新啟用，亦不退還建立額度。`;
+  return tr`取消 ${order.order_number}（${orderMoney(order.total_cents,order.currency)}）後會保留全部紀錄，不退還建立額度。`;
 }
 
 export default function OrderDetailScreen() {
@@ -38,7 +43,7 @@ export default function OrderDetailScreen() {
   const [data, setData] = useState<CurrencyOrderDetail | null>(null);
   const management = useArrivalControls(id,data?.order,data?.financialState === 'inconsistent');
   const [error, setError] = useState(''); const [retry, setRetry] = useState(0);
-  const [pending, setPending] = useState<{ action: Action; order: CurrencyOrder } | null>(null);
+  const [pending, setPending] = useState<{ action: DetailAction; order: CurrencyOrder } | null>(null);
   const [productSeed,setProductSeed] = useState<OrderProductSeed | null>(null),[catalogMessage,setCatalogMessage] = useState('');
   const [reason, setReason] = useState(''); const [operationError, setOperationError] = useState('');
   const [busy, setBusy] = useState(false); const lock = useRef(false);
@@ -51,7 +56,10 @@ export default function OrderDetailScreen() {
     if (!pending || pending.order.id!==id || lock.current) return;
     lock.current = true; setBusy(true); setOperationError('');
     try {
-      await store.changeCurrencyOrderStatus(pending.order.id, pending.order.revision, pending.action, reason);
+      if (pending.action === 'restore' || pending.action === 'remove') {
+        await store.manageCancelledOrder(id,pending.order.revision,pending.action);
+        if (pending.action === 'remove') { setData(null); router.replace('/'); }
+      } else await store.changeCurrencyOrderStatus(pending.order.id, pending.order.revision, pending.action, reason);
       setPending(null); setReason('');
     } catch (cause) { setOperationError(errorMessage(cause)); }
     finally { lock.current = false; setBusy(false); }
@@ -62,7 +70,7 @@ export default function OrderDetailScreen() {
   const inconsistent = data.financialState === 'inconsistent';
   const actions = inconsistent ? [] : availableActions(order);
   const primaryAction = actions.find((action) => action === 'mark_paid' || action === 'fulfill');
-  const openAction = (action: Action) => { setReason(''); setOperationError(''); setPending({ action, order }); };
+  const openAction = (action: DetailAction) => { setReason(''); setOperationError(''); setPending({ action, order }); };
   return <SafeAreaView edges={['left', 'right', 'bottom']} style={s.page}>
     <Stack.Screen options={{ headerRight: () => canEdit ? (
       <Pressable accessibilityRole="button" accessibilityLabel={tr('編輯')}
@@ -125,6 +133,10 @@ export default function OrderDetailScreen() {
       {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={canEdit} createNotice /> :
         <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
       <InternalNote key={id} id={id} canEdit={management.canEditNote} />
+      {management.canManageCancelled && !error && <View style={{gap:10}}>
+        <ActionButton title={tr('恢復訂單')} secondary onPress={()=>openAction('restore')} />
+        <ActionButton title={tr('移除訂單')} secondary danger onPress={()=>openAction('remove')} />
+      </View>}
       {actions.length > 0 && <View style={{ gap: 10 }}><SectionHeading title={tr("跟進訂單")} />
         <Text style={e.caption}>{tr`手動登記事實；App 不核實到帳、不寄貨，亦不執行退款。`}</Text>
         {primaryAction && <ActionButton title={actionTitle(primaryAction, order)} icon={primaryAction === 'mark_paid' ? 'checkmark-circle-outline' : 'cube-outline'} onPress={() => openAction(primaryAction)} />}
@@ -159,7 +171,7 @@ export default function OrderDetailScreen() {
             <Text style={e.body}>{actionDescription(pending.action, pending.order)}</Text>
             {(pending.action === 'correct_payment' || pending.action === 'refund' || pending.action === 'cancel') && <CompactField label={pending.action === 'cancel' ? tr("取消原因（選填）") : tr("原因／說明（必填）")} multiline value={reason} editable={!busy} onChangeText={setReason} />}
             {!!operationError && <ErrorNotice message={trMessage(operationError)} />}
-            <ActionButton title={pending.action === 'mark_paid' ? tr("已核對，確認已收款") : pending.action === 'refund' ? tr("已完成外部整單退款，確認登記") : tr("確認登記")} busy={busy} danger={pending.action === 'cancel' || pending.action === 'refund'}
+            <ActionButton title={pending.action === 'restore' || pending.action === 'remove' ? actionTitle(pending.action,pending.order) : pending.action === 'mark_paid' ? tr("已核對，確認已收款") : pending.action === 'refund' ? tr("已完成外部整單退款，確認登記") : tr("確認登記")} busy={busy} danger={pending.action === 'remove' || pending.action === 'cancel' || pending.action === 'refund'}
               disabled={(pending.action === 'correct_payment' || pending.action === 'refund') && !reason.trim()} onPress={confirm} />
             <TextAction title={tr("返回，不更改")} disabled={busy} onPress={() => setPending(null)} />
           </ScrollView>}

@@ -1,5 +1,13 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {id:'restoreOrder',zh:'恢復訂單',en:'Restore Order'},
+  {id:'removeOrder',zh:'移除訂單',en:'Remove Order'},
+  {id:'restoreOrderPrompt',zh:'恢復 %{v0} 後可繼續編輯及跟進。原有紀錄會保留，不會再次扣減額度。',en:'Restore %{v0} to edit and follow up again. Its history will be kept and no extra allowance will be used.'},
+  {id:'removeOrderPrompt',zh:'移除 %{v0} 後，訂單會從列表及搜尋中隱藏，無法在 App 內直接復原。資料仍保留在本機及完整備份中，已用額度不會退還。',en:'Removing %{v0} hides it from lists and search. There is no direct undo. Records stay on this device and in full backups. Used allowance will not be returned.'},
+  {id:'cancelledLocked',zh:'此訂單不可恢復或移除。',en:'This order cannot be restored or removed.'},
+  {id:'cancelledInvalid',zh:'備份的訂單恢復或移除紀錄不一致。',en:'The backup contains inconsistent order restoration or removal records.'},
+  {id:'cancelledImpact',zh:'有 %{v0} 張訂單的恢復或移除紀錄不同。還原後，訂單可能重新出現、隱藏或回到取消狀態。',en:'Orders with different restoration or removal histories: %{v0}. Orders may reappear, become hidden or return to cancelled status.'},
+  {id:'confirmImpact',zh:'請先確認還原將影響的訂單及管理紀錄。',en:'Review and confirm the affected orders and management records before restoring.'},
   {id:'arrivalMenu',zh:'到貨篩選',en:'Filter by arrival'},
   {id:'arrivalShort',zh:'到貨',en:'Arrival'},
   {id:'arrivalAny',zh:'全部到貨狀態',en:'All arrival statuses'},
@@ -525,8 +533,8 @@ export const catalog = [
   },
   {
     "id": "m0069",
-    "zh": "取消 %{v0}（%{v1}）後會保留全部紀錄，不能重新啟用，亦不退還建立額度。",
-    "en": "Cancelling %{v0} (%{v1}) keeps all records. The order cannot be reactivated and its creation allowance is not returned."
+    "zh": "取消 %{v0}（%{v1}）後會保留全部紀錄，不退還建立額度。",
+    "en": "Cancelling %{v0} (%{v1}) keeps all records. The used allowance is not returned."
   },
   {
     "id": "m0070",

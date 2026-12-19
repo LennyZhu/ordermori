@@ -28,7 +28,7 @@ test('v15 paid orders upgrade without backfill or changes to item IDs and eviden
   const before=await readBackupData(f.adapter);
   await s.initialize();
   await s.initialize();
-  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,16);
+  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,17);
   assert.deepEqual(await readBackupData(f.adapter),before);
   assert.equal((await s.getShopArrivalSettings()).enabled,false);
   await enable(s);
@@ -373,4 +373,112 @@ test('[A3] batch refuses broken permanent payment evidence',async t=>{
   f.db.exec('DROP TRIGGER financial_evidence_lock_update');
   f.db.prepare('UPDATE financial_locks SET snapshot_hash=? WHERE order_id=?').run('a'.repeat(64),id);
   await assert.rejects(s.markPendingArrived(target(id,2),items),locked);
+});
+
+test('[131] v16 cancellation upgrades and restores in place with management data and no quota changes',async t=>{
+  const f=await setup(t,16),s=f.store;
+  await enable(s);
+  const id=await order(f,{count:2}),item=(await s.getOrderArrivals(id)).items[0];
+  await s.setItemArrivalStatus(target(id),item.id,1,'out_of_stock');
+  await s.saveOrderInternalNote(id,1,0,'private');
+  await s.changeStatus(id,1,'cancel','mistake');
+  const before=await readBackupData(f.adapter);
+  await s.initialize();
+  assert.equal((await s.getOrderArrivals(id)).canManageCancelled,true);
+  await assert.rejects(s.manageCancelledOrder(id,1,'restore'),conflict);
+  await s.manageCancelledOrder(id,2,'restore');
+  const detail=await s.getCurrencyOrder(id),after=await readBackupData(f.adapter);
+  assert.equal(detail.order.order_status,'active');
+  assert.equal(detail.order.cancelled_at,null);
+  assert.equal(detail.order.order_number,before.orders[0].order_number);
+  assert.deepEqual(detail.history.map(e=>e.to_value),['active','cancelled','active']);
+  assert.equal(detail.history[1].reason,'mistake');
+  assert.deepEqual({...after,orders:before.orders,status_history:before.status_history},before);
+  const input=toInput(await s.getOrder(id));
+  input.buyer='edited';
+  await s.updateOrder(id,3,input);
+  await s.changeStatus(id,4,'mark_paid','');
+  await readBackupData(f.adapter);
+  await assert.rejects(s.updateOrder(id,5,input),locked);
+});
+
+test('[131] removed orders stay in storage but disappear across search, filters, summaries and detail',async t=>{
+  const f=await setup(t,17),s=f.store;
+  await enable(s);
+  const id=await order(f);
+  await s.changeStatus(id,1,'cancel','');
+  const before=await readBackupData(f.adapter);
+  await s.manageCancelledOrder(id,2,'remove');
+  for(const filter of ['all','cancelled','unpaid','completed','fulfillment','refunded']){
+    const home=await s.getCurrencyHome('Buyer',filter);
+    assert.equal(home.orders.length,0);
+    assert.equal(home.quota.used,1);
+    assert.equal(home.unpaid+home.fulfillment,0);
+  }
+  assert.equal((await s.getArrivalSummaries()).has(id),false);
+  await assert.rejects(s.getCurrencyOrder(id),{code:'missing'});
+  await assert.rejects(s.manageCancelledOrder(id,3,'restore'),{code:'missing'});
+  const after=await readBackupData(f.adapter);
+  assert.equal(after.orders.length,1);
+  assert.deepEqual({...after,orders:before.orders,status_history:before.status_history},before);
+  after.status_history.at(-1).from_value='active';
+  await assert.rejects(validateDataAsync(after,webFinancialDigest),{code:'backup'});
+});
+
+test('[131] active, corrected, refunded, damaged histories and retained financial locks deny both actions',async t=>{
+  const f=await setup(t,17),s=f.store;
+  const deny=async(id,revision)=>{
+    assert.equal((await s.getOrderArrivals(id)).canManageCancelled,false);
+    for(const op of ['restore','remove']) await assert.rejects(s.manageCancelledOrder(id,revision,op),locked);
+  };
+  const active=await order(f);
+  await deny(active,1);
+  for(const action of ['correct_payment','refund']){
+    const id=await order(f);
+    await s.changeStatus(id,1,'mark_paid','');
+    await s.changeStatus(id,2,action,'test');
+    await s.changeStatus(id,3,'cancel','');
+    await deny(id,4);
+    if(action==='correct_payment'){
+      f.db.exec('DROP TRIGGER financial_lock_permanent');
+      f.db.prepare("DELETE FROM status_history WHERE order_id=? AND axis='payment'").run(id);
+      f.db.prepare('UPDATE orders SET financial_locked_at=NULL,paid_at=NULL WHERE id=?').run(id);
+      await deny(id,4);
+    }
+  }
+  await s.changeStatus(active,1,'cancel','');
+  f.db.prepare("DELETE FROM status_history WHERE order_id=? AND to_value='cancelled'").run(active);
+  await deny(active,2);
+});
+
+test('[131] failed history insert rolls back both operations and competing actions cannot both win',async t=>{
+  const f=await setup(t,17),s=f.store,id=await order(f);
+  await s.changeStatus(id,1,'cancel','');
+  const before=await readBackupData(f.adapter);
+  f.db.exec("CREATE TEMP TRIGGER fail_action BEFORE INSERT ON status_history BEGIN SELECT RAISE(ABORT,'injected'); END");
+  for(const action of ['restore','remove']){
+    await assert.rejects(s.manageCancelledOrder(id,2,action),/injected/);
+    assert.deepEqual(await readBackupData(f.adapter),before);
+  }
+  f.db.exec('DROP TRIGGER fail_action');
+  const results=await Promise.allSettled(['restore','remove'].map(action=>s.manageCancelledOrder(id,2,action)));
+  assert.deepEqual(results.map(r=>r.status),['fulfilled','rejected']);
+  await s.changeStatus(id,3,'cancel','');
+  await s.manageCancelledOrder(id,4,'remove');
+  assert.equal((await readBackupData(f.adapter)).status_history.length,5);
+});
+
+test('[131] v17 failed migration leaves a usable v16 database with no partial removal index',async t=>{
+  const f=await setup(t,16),s=f.store,id=await order(f);
+  await s.changeStatus(id,1,'cancel','');
+  const before=await readBackupData(f.adapter),exec=f.adapter.exec;
+  f.adapter.exec=async sql=>{
+    if(sql==='PRAGMA user_version=17') throw Error('injected');
+    await exec(sql);
+  };
+  await assert.rejects(s.initialize(),/injected/);
+  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,16);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_master WHERE name='removed_order'").get().n,0);
+  await assert.rejects(s.manageCancelledOrder(id,2,'remove'),locked);
+  assert.deepEqual(await readBackupData(f.adapter),before);
 });

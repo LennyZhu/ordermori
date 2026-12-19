@@ -495,3 +495,29 @@ test('[A3] restore UI shows counts in both languages and only confirms the selec
   alerts.pop()[2].find(a=>a.style==='destructive').onPress();
   assert.deepEqual(calls,[[preview,true]]);
 });
+
+test('[131] cancelled order actions use bilingual confirmation sheets, allow backing out and refresh after restore',async t=>{
+  const f=await fixture(),changes={version:0},s=f.store,id=await order(f);
+  t.after(()=>f.db.close());
+  await s.changeStatus(id,1,'cancel','');
+  await translations('zh-HK');
+  const screen=ui({store:s,orderId:id,changes}),render=screen.mount(screen.load('app/order/[id].tsx').default);
+  const refresh=async()=>{changes.version++;render();await s.getShopArrivalSettings();await settle();return render();};
+  const sheet=()=>find(render(),n=>n.type==='Modal'&&n.props.visible);
+  title(await refresh(),'移除訂單').props.onPress();
+  assert.match(content(sheet()),/已用額度不會退還/);
+  title(sheet(),'返回，不更改').props.onPress();
+  assert.equal((await s.getOrder(id)).order.revision,2);
+  await translations('en');
+  title(render(),'Restore Order').props.onPress();
+  title(sheet(),'Restore Order').props.onPress();
+  await settle();
+  assert.equal((await s.getOrder(id)).order.order_status,'active');
+  assert.equal(title(await refresh(),'Remove Order'),undefined);
+  await s.changeStatus(id,3,'mark_paid','');
+  await s.changeStatus(id,4,'correct_payment','mistake');
+  await s.changeStatus(id,5,'cancel','');
+  assert.equal(title(await refresh(),'Restore Order'),undefined);
+  assert.equal(title(render(),'Remove Order'),undefined);
+  await translations('zh-HK');
+});

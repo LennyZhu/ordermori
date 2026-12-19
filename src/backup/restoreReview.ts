@@ -7,6 +7,7 @@ export interface ManagementImpact {
   readonly arrivals: Counts;
   readonly notes: Counts;
   readonly settings: Counts;
+  readonly cancellations?: number;
   readonly total: number;
 }
 export interface RestoreReview {
@@ -31,8 +32,25 @@ export function managementImpact(local: BackupData, incoming: BackupData): Manag
   const arrivals = compare(local.order_item_arrivals,incoming.order_item_arrivals,['shop_id','order_id','item_id'],'status');
   const notes = compare(local.order_internal_notes,incoming.order_internal_notes,['shop_id','order_id'],'content');
   const settings = compare(local.shop_arrival_settings,incoming.shop_arrival_settings,['shop_id'],'enabled');
-  const total = [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
-  return Object.freeze({ arrivals,notes,settings,total });
+  // Warn in both directions, including restoring an older visible copy.
+  function transitions(data: BackupData) {
+    const map = new Map<string,string[]>();
+    for (const e of data.status_history) {
+      if (e.axis !== 'order' || e.from_value !== 'cancelled') continue;
+      const key = JSON.stringify([e.shop_id,e.order_id]);
+      const events = map.get(key) ?? [];
+      events.push(JSON.stringify([e.id,e.to_value,e.recorded_at]));
+      map.set(key,events);
+    }
+    return map;
+  }
+  const before = transitions(local), after = transitions(incoming);
+  let cancellations = 0;
+  for (const key of new Set([...before.keys(),...after.keys()])) {
+    if (JSON.stringify(before.get(key)) !== JSON.stringify(after.get(key))) cancellations++;
+  }
+  const total = cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
+  return Object.freeze({ arrivals,notes,settings,...(cancellations ? {cancellations} : {}),total });
 }
 
 // Bind both complete validated snapshots, including unchanged records. Keep the
@@ -72,5 +90,5 @@ export async function verifyRestore(local: BackupData, incoming: BackupData, dig
         JSON.stringify(live.impact) !== JSON.stringify(approval.review.impact)) staleRestore();
     if (!live.impact.total || approval.confirmed === true) return;
   } else if (managementImpact(local,incoming).total === 0) return;
-  failBackup('請先確認將刪除或覆寫的到貨紀錄、內部備註及追蹤設定。');
+  failBackup('請先確認還原將影響的訂單及管理紀錄。');
 }

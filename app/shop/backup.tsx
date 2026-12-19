@@ -16,6 +16,7 @@ function impactMessage({impact}: BackupPreview) {
   if (!impact?.total) return '';
   const {arrivals,notes,settings} = impact;
   return [
+    ...(impact.cancellations ? [tr`有 ${impact.cancellations} 張訂單的恢復或移除紀錄不同。還原後，訂單可能重新出現、隱藏或回到取消狀態。`] : []),
     tr`到貨紀錄：刪除 ${arrivals.removed}，覆寫 ${arrivals.replaced}`,
     tr`內部備註：刪除 ${notes.removed}，覆寫 ${notes.replaced}`,
     tr`追蹤設定：刪除 ${settings.removed}，覆寫 ${settings.replaced}`,

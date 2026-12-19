@@ -1,3 +1,4 @@
+import { eligibleCancellation, validOrderHistory, REMOVAL_MIGRATION } from '../data/cancelledOrders.ts';
 import { verifyRestore } from './restoreReview.ts';
 import type { RestoreReview } from './restoreReview.ts';
 import { arrivalStatuses, validInternalNote } from '../data/orderManagement.ts';
@@ -64,7 +65,9 @@ export async function checkSchema(db: DatabasePort, reference: () => Promise<{ d
   // Include SQL-NULL internal indexes and match their identity/owner to trusted
   // references. Do not blanket-ignore sqlite_* or arbitrary SQL-NULL objects.
   const actual = await schemaObjects(db);
-  if (actual.length > 100 || actual.some(o => o.sql !== null && o.sql.length > 30000)) {
+  // v17 adds one trusted index. Keep the same diagnostic headroom for unknown objects.
+  const objectLimit = version >= REMOVAL_MIGRATION.version ? 101 : 100;
+  if (actual.length > objectLimit || actual.some(o => o.sql !== null && o.sql.length > 30000)) {
     diagnose?.(schemaDiagnostic(version,'limits',[{type:'database',name:'sqlite_master',tbl_name:'',rule:'schema_limit',reason:'Schema object count or SQL length exceeds the limit.'}]));
     failBackup('備份資料庫結構不支援。');
   }
@@ -210,6 +213,24 @@ function validateManagement(data: BackupData) {
   }
 }
 
+function validateCancellationHistory(data: BackupData) {
+  const affected = new Map<string,History[]>();
+  for (const e of data.status_history) {
+    if (e.to_value === 'removed' || e.from_value === 'cancelled') affected.set(String(e.order_id),[]);
+  }
+  if (!affected.size) return;
+  for (const e of data.status_history) affected.get(String(e.order_id))?.push(e as unknown as History);
+  for (const row of data.orders) {
+    const order = row as unknown as Order, events = affected.get(order.id);
+    if (!events) continue;
+    const removed = events.some(e=>e.to_value==='removed');
+    if (!(removed ? eligibleCancellation(order,events,true) : validOrderHistory(order,events,order.order_status)))
+      failBackup('備份的訂單恢復或移除紀錄不一致。');
+    affected.delete(order.id);
+  }
+  if (affected.size) failBackup('備份的訂單恢復或移除紀錄不一致。');
+}
+
 function validateStructure(data: BackupData): BackupSummary {
   if (data.shops.length !== 1 || data.app_state.length !== 1 || data.backup_state.length !== 1) failBackup('只支援完整的單店舖本機檔案。');
   const state = data.app_state[0], shop = data.shops[0];
@@ -218,6 +239,7 @@ function validateStructure(data: BackupData): BackupSummary {
   for (const table of BASE_TABLES) for (const row of data[table]) if ('shop_id' in row && row.shop_id !== shop.id) failBackup('備份含不一致的店舖歸屬。');
   validateManagement(data);
   validateFinancialLocks(data.orders, data.status_history);
+  validateCancellationHistory(data);
   const allocated = data.creation_ledger.map(r => Number(r.allocated_number)).sort((a,b) => a-b);
   const newSince = (sequence: number) => {
     let lo=0, hi=allocated.length;
@@ -364,6 +386,8 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
     await db.exec('PRAGMA defer_foreign_keys=ON;');
     for (const t of triggers) { if (!/^[a-z_]+$/.test(t.name)) failBackup('本機觸發器名稱無效。'); await db.exec(`DROP TRIGGER ${t.name}`); }
     const writable = await db.first<{user_version:number}>('PRAGMA user_version');
+    if (writable!.user_version < REMOVAL_MIGRATION.version && data.status_history.some(e=>e.from_value==='cancelled'))
+      failBackup('請更新 App 後再還原。');
     const replaceTables = writable!.user_version >= ARRIVAL_MIGRATION.version ? TABLES : BASE_TABLES;
     if (replaceTables === BASE_TABLES && MANAGEMENT_TABLES.some(table => data[table].length)) failBackup('請更新 App 後再還原。');
     for (const table of [...replaceTables].reverse()) await db.exec(`DELETE FROM ${table}`);

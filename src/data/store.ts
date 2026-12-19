@@ -1,3 +1,4 @@
+import { eligibleCancellation, REMOVAL_MIGRATION, visibleOrder } from './cancelledOrders.ts';
 import { ARRIVAL_MIGRATION } from './arrivalMigration.ts';
 import { assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
 import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail, CurrencyHomeData } from '../domain/currencyOrder.ts';
@@ -144,7 +145,12 @@ export class OrderStore {
         }
         if (activeVersion === FINANCIAL_LOCK_MIGRATION.version) {
           await this.db.exec(ARRIVAL_MIGRATION.sql);
-          await this.db.exec(`PRAGMA user_version=${ARRIVAL_MIGRATION.version}`);
+          activeVersion = ARRIVAL_MIGRATION.version;
+          await this.db.exec(`PRAGMA user_version=${activeVersion}`);
+        }
+        if (activeVersion === ARRIVAL_MIGRATION.version) {
+          await this.db.exec(REMOVAL_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${REMOVAL_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -727,14 +733,14 @@ export class OrderStore {
         completed: "order_status='active' AND payment_status='paid' AND fulfillment_status!='pending'",
         refunded: "payment_status='refunded'", cancelled: "order_status='cancelled'",
       };
-      if (!multi && await this.db.first("SELECT id FROM orders WHERE shop_id=? AND currency!='HKD' LIMIT 1",[state.active_shop_id])) throw currencyUnavailable();
+      if (!multi && await this.db.first(`SELECT id FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')} AND currency!='HKD' LIMIT 1`,[state.active_shop_id])) throw currencyUnavailable();
       const escaped = search.trim().replace(/[\\%_]/g, '\\$&');
-      const orders = await this.db.all<Order>(`SELECT * FROM orders WHERE shop_id=? AND (${clauses[filter]}) AND (buyer_identifier LIKE ? ESCAPE '\\' OR order_number LIKE ? ESCAPE '\\') ORDER BY created_at DESC,order_number DESC`, [state.active_shop_id, `%${escaped}%`, `%${escaped}%`]);
+      const orders = await this.db.all<Order>(`SELECT * FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')} AND (${clauses[filter]}) AND (buyer_identifier LIKE ? ESCAPE '\\' OR order_number LIKE ? ESCAPE '\\') ORDER BY created_at DESC,order_number DESC`, [state.active_shop_id, `%${escaped}%`, `%${escaped}%`]);
       if(!multi) orders.forEach(assertHkdRecord);
       const counts = await this.db.first<{ unpaid: number; fulfillment: number }>(`SELECT
         COALESCE(SUM(CASE WHEN order_status='active' AND payment_status='unpaid' AND fulfillment_status='pending' THEN 1 ELSE 0 END),0) AS unpaid,
         COALESCE(SUM(CASE WHEN order_status='active' AND payment_status='paid' AND fulfillment_status='pending' THEN 1 ELSE 0 END),0) AS fulfillment
-        FROM orders WHERE shop_id=?`, [state.active_shop_id]);
+        FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')}`, [state.active_shop_id]);
       return { orders, unpaid: counts!.unpaid, fulfillment: counts!.fulfillment, createdCount: state.created_count, quota: { ...quota, canCreate: this.entitlements.current().unlimited && !quota.clockRollback || quota.canCreate },
         hasDraft: !!await this.db.first('SELECT id FROM drafts WHERE id=1 AND is_active=1 AND shop_id=?', [state.active_shop_id]),
         shop: (await this.db.first<Shop>('SELECT * FROM shops WHERE id=?', [state.active_shop_id]))! };
@@ -867,7 +873,7 @@ export class OrderStore {
           count(CASE WHEN a.status='out_of_stock' THEN 1 END) AS out_of_stock
         FROM order_items i LEFT JOIN order_item_arrivals a
           ON a.item_id=i.id AND a.order_id=i.order_id AND a.shop_id=i.shop_id
-        WHERE i.shop_id=? GROUP BY i.order_id`, [shopId]);
+        WHERE i.shop_id=? AND ${visibleOrder('i.order_id')} GROUP BY i.order_id`, [shopId]);
       return new Map(rows.map(row => [row.order_id,row]));
     });
   }
@@ -880,9 +886,33 @@ export class OrderStore {
         if (!(cause instanceof DomainError && cause.code === 'locked')) throw cause;
         evidenceValid = false;
       }
-      return { evidenceValid, orderId:id, orderRevision:order.revision, settings:await settings(this.db,order.shop_id),
+      const canManageCancelled = evidenceValid && order.order_status === 'cancelled' &&
+        eligibleCancellation(order,await this.lifecycleHistory(id));
+      return { canManageCancelled, evidenceValid, orderId:id, orderRevision:order.revision, settings:await settings(this.db,order.shop_id),
         ...await arrivalItems(this.db,order) };
     }));
+  }
+  private lifecycleHistory(id: string) {
+    return this.db.all<History>('SELECT * FROM status_history WHERE order_id=? ORDER BY rowid',[id]);
+  }
+  async manageCancelledOrder(id: string, revision: number, action: 'restore'|'remove') {
+    return this.manage(async () => {
+      const order = await this.ownedOrder(id);
+      if (revision !== order.revision || (action !== 'restore' && action !== 'remove')) conflict();
+      currencyContext(order);
+      const schema = await this.db.first<{user_version:number}>('PRAGMA user_version');
+      if (schema?.user_version !== REMOVAL_MIGRATION.version || !eligibleCancellation(order,await this.lifecycleHistory(id)))
+        throw new DomainError('locked','此訂單不可恢復或移除。');
+      await assertOrderEvidence(this.db,order);
+      const now = this.now(), restore = action === 'restore';
+      const result = await this.db.run(`UPDATE orders SET order_status=?,cancelled_at=?,updated_at=?,revision=revision+1
+        WHERE id=? AND shop_id=? AND revision=? AND order_status='cancelled'`,
+        [restore?'active':'cancelled',restore?null:order.cancelled_at,now,id,order.shop_id,revision]);
+      if (result.changes !== 1) conflict();
+      const event = await this.db.run(`INSERT INTO status_history(id,order_id,shop_id,axis,from_value,to_value,reason,recorded_at)
+        VALUES(?,?,?,'order','cancelled',?,'',?)`,[this.newId(),id,order.shop_id,restore?'active':'removed',now]);
+      if (event.changes !== 1) conflict();
+    });
   }
   private async managementOrder(id: string, revision: number) {
     const order = await this.ownedOrder(id);
@@ -979,7 +1009,7 @@ export class OrderStore {
       let usedLinkToken = false;
       const id = await this.atomic(async () => {
         const state = await this.state();
-        const existing = await this.db.first<Order>('SELECT * FROM orders WHERE creation_request_id=? AND shop_id=?', [requestId, state.active_shop_id]);
+        const existing = await this.db.first<Order>(`SELECT * FROM orders WHERE creation_request_id=? AND shop_id=? AND ${visibleOrder('orders.id')}`, [requestId, state.active_shop_id]);
         if (existing) {
           if (!currencyInput) assertHkdRecord(existing);
           else if (currencyInput.currency!==currencyContext(existing).currency || currencyInput.minorUnitDigits!==currencyContext(existing).minorUnitDigits) throw currencyError();
@@ -1032,7 +1062,7 @@ export class OrderStore {
   }
   private async ownedOrder(id: string) {
     const state = await this.state();
-    const order = await this.db.first<Order>('SELECT * FROM orders WHERE id=? AND shop_id=?', [id, state.active_shop_id]);
+    const order = await this.db.first<Order>(`SELECT * FROM orders WHERE id=? AND shop_id=? AND ${visibleOrder('orders.id')}`, [id, state.active_shop_id]);
     if (!order) throw new DomainError('missing', '找不到此訂單，未變更任何資料。');
     return order;
   }

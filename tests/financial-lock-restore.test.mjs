@@ -140,7 +140,7 @@ test('[B4-R1 production restore] two omission restores with restarts retain the 
   assert.deepEqual(await readBackupData(f.app.adapter), before);
 });
 
-test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v16 tombstone ZIP', async t => {
+test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v17 tombstone ZIP', async t => {
   const f = await setup(t), fresh = await setup(t);
   const omitted = await f.save();
   const id = await order(f.app), older = await f.save();
@@ -150,7 +150,7 @@ test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a 
   const tombstoneZip = await f.save();
   const manifest = JSON.parse(Buffer.from(unzipSync(readFileSync(tombstoneZip))['manifest.json']).toString());
   assert.equal(manifest.version, 1);
-  assert.equal(manifest.schemaVersion, 16);
+  assert.equal(manifest.schemaVersion, 17);
   await fresh.restore(tombstoneZip);
   await fresh.restart();
   assert.equal((await read(fresh.app)).orders.length, 0);
@@ -252,7 +252,7 @@ test('[B4-R1 production restore] V2 link and historical PNG stay intact; notice,
 });
 
 for (const version of [10, 11, 12, 13, 14, 15]) {
-  test(`[B4-R1 production restore] legal v${version} ZIP migrates factual paid history and never-paid rows to v16`, async t => {
+  test(`[B4-R1 production restore] legal v${version} ZIP migrates factual paid history and never-paid rows to v17`, async t => {
     const legacy = await setup(t, version), target = await setup(t);
     const id = await order(legacy.app), plain = await order(legacy.app);
     await legacy.app.store.changeStatus(id, 1, 'mark_paid', '');
@@ -263,7 +263,7 @@ for (const version of [10, 11, 12, 13, 14, 15]) {
     await target.restore(archive);
     await target.restart();
     const after = await read(target.app);
-    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 16);
+    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 17);
     assert.deepEqual(after.order_item_arrivals, []);
     assert.deepEqual(after.financial_locks.map(lock => lock.order_id), [id]);
     assert.equal((await target.app.store.getOrder(plain)).financialState, 'never_paid');
@@ -314,7 +314,7 @@ test('[B4-R1 SQLite] v14 backfills corrected and refunded orders with all five c
   assert.deepEqual(business, before);
   assert.equal(locks.length, 5);
   assert.equal(events.length, 14);
-  assert.equal(await checkSchema(f.app.adapter, reference), 16);
+  assert.equal(await checkSchema(f.app.adapter, reference), 17);
 });
 
 for (const point of ['backfill', 'version']) {
@@ -428,7 +428,7 @@ test('[B4-R1 production restore] self-consistent v14 archives with altered money
   }
 });
 
-test('[B4-R1 production restore] v16 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
+test('[B4-R1 production restore] v17 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
   const f = await setup(t), target = await setup(t);
   const id = await order(f.app);
   await f.app.store.changeStatus(id, 1, 'mark_paid', '');
@@ -550,7 +550,7 @@ test('[A1] Manifest v1 production ZIP restores disabled tracking, notes, PNG and
   const zip=await f.save();
   const manifest=JSON.parse(Buffer.from(unzipSync(readFileSync(zip))['manifest.json']).toString());
   assert.equal(manifest.version,1);
-  assert.equal(manifest.schemaVersion,16);
+  assert.equal(manifest.schemaVersion,17);
   await fresh.restore(zip);
   await fresh.restart();
   const expected=await read(f.app), actual=await read(fresh.app);
@@ -629,5 +629,46 @@ test('[A3] destructive approval cannot bypass a financial conflict, even after p
   const before=await read(f.app);
   for(const choice of [preview,await f.preview(zip)])
     await assert.rejects(f.native.backup.restoreBackup(s,choice,true),rejected);
+  assert.deepEqual(await read(f.app),before);
+});
+
+test('[131] ZIP round trip preserves removal, warns before changing visibility and rejects stale approval',async t=>{
+  const f=await setup(t),s=f.app.store,id=await order(f.app);
+  await s.changeStatus(id,1,'cancel','test');
+  const visible=await f.save();
+  await s.manageCancelledOrder(id,2,'remove');
+  const hidden=await f.save(), before=await read(f.app);
+  const preview=await f.preview(visible);
+  assert.equal(preview.impact.cancellations,1);
+  await assert.rejects(f.native.backup.restoreBackup(s,preview),/請先確認/);
+  assert.deepEqual(await read(f.app),before);
+  await order(f.app);
+  const evidence=(await read(f.app)).quota_events;
+  assert.equal(evidence.length,2);
+  await assert.rejects(f.native.backup.restoreBackup(s,preview,true),/重新選擇備份/);
+  await f.native.backup.restoreBackup(s,await f.preview(visible),true);
+  await f.restart();
+  assert.equal((await f.app.store.getOrder(id)).order.order_status,'cancelled');
+  const next=await f.preview(hidden);
+  assert.equal(next.impact.cancellations,1);
+  await f.native.backup.restoreBackup(f.app.store,next,true);
+  await f.restart();
+  await assert.rejects(f.app.store.getOrder(id),{code:'missing'});
+  assert.equal((await read(f.app)).status_history.at(-1).to_value,'removed');
+  assert.deepEqual((await read(f.app)).quota_events,evidence);
+});
+
+test('[131] confirmed removal backup cannot conceal a later payment after restoration',async t=>{
+  const f=await setup(t),s=f.app.store,id=await order(f.app);
+  await s.changeStatus(id,1,'cancel','');
+  const visible=await f.save();
+  await s.manageCancelledOrder(id,2,'remove');
+  const hidden=await f.save();
+  await f.native.backup.restoreBackup(s,await f.preview(visible),true);
+  await f.restart();
+  await f.app.store.manageCancelledOrder(id,2,'restore');
+  await f.app.store.changeStatus(id,3,'mark_paid','');
+  const before=await read(f.app);
+  await assert.rejects(f.native.backup.restoreBackup(f.app.store,await f.preview(hidden),true),rejected);
   assert.deepEqual(await read(f.app),before);
 });

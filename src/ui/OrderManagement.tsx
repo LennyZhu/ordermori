@@ -133,7 +133,7 @@ export function useArrivalControls(id: string, order?: Order, inconsistent = fal
     {current && !current.evidenceValid && !inconsistent && <Text style={e.error}>{tr(financialProtectionMessage)}</Text>}
     {!!error && <ErrorNotice message={trMessage(error)} retry={()=>setRetry(n=>n+1)} />}
   </>;
-  return {enabled,header,row,canEditNote:!!permissions?.note};
+  return {enabled,header,row,canManageCancelled:!!current?.canManageCancelled && !inconsistent,canEditNote:!!permissions?.note};
 }
 
 export function InternalNote({id,canEdit}: {id:string; canEdit:boolean}) {
