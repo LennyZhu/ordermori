@@ -1,3 +1,5 @@
+import { CUSTOMER_MIGRATION, validateCustomer } from '../data/customers.ts';
+import type { Customer } from '../data/customers.ts';
 import { eligibleCancellation, validOrderHistory, REMOVAL_MIGRATION } from '../data/cancelledOrders.ts';
 import { verifyRestore } from './restoreReview.ts';
 import type { RestoreReview } from './restoreReview.ts';
@@ -30,7 +32,9 @@ import type { FinancialLedger } from '../data/financialLockLedger.ts';
 
 export const BASE_TABLES = ['shops', 'app_state', 'orders', 'order_items', 'drafts', 'status_history', 'creation_ledger', 'payment_assets', 'payment_methods', 'shop_payment_defaults', 'order_payment_snapshots', 'notice_preferences', 'notice_files', 'backup_state', 'restore_receipts', 'catalog_products', 'quota_state', 'quota_events'] as const;
 const MANAGEMENT_TABLES = ['order_item_arrivals','order_internal_notes','shop_arrival_settings'] as const;
-export const TABLES = [...BASE_TABLES,...MANAGEMENT_TABLES] as const;
+const V16_TABLES = [...BASE_TABLES,...MANAGEMENT_TABLES] as const;
+const CUSTOMER_TABLES = ['customers','order_customers'] as const;
+export const TABLES = [...V16_TABLES,...CUSTOMER_TABLES] as const;
 export type Table = typeof TABLES[number];
 export type Row = Record<string, string | number | null>;
 export type BackupData = Record<Table, Row[]> & Partial<FinancialLedger>;
@@ -65,8 +69,8 @@ export async function checkSchema(db: DatabasePort, reference: () => Promise<{ d
   // Include SQL-NULL internal indexes and match their identity/owner to trusted
   // references. Do not blanket-ignore sqlite_* or arbitrary SQL-NULL objects.
   const actual = await schemaObjects(db);
-  // v17 adds one trusted index. Keep the same diagnostic headroom for unknown objects.
-  const objectLimit = version >= REMOVAL_MIGRATION.version ? 101 : 100;
+  // v17 adds one index. v18 adds two tables, three autoindexes and a lookup index.
+  const objectLimit = version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
   if (actual.length > objectLimit || actual.some(o => o.sql !== null && o.sql.length > 30000)) {
     diagnose?.(schemaDiagnostic(version,'limits',[{type:'database',name:'sqlite_master',tbl_name:'',rule:'schema_limit',reason:'Schema object count or SQL length exceeds the limit.'}]));
     failBackup('備份資料庫結構不支援。');
@@ -144,6 +148,8 @@ export async function readBackupData(db: Pick<DatabasePort,'first'|'all'|'sha256
   if (version >= FINANCIAL_LOCK_MIGRATION.version) tables.push(...FINANCIAL_LEDGER_TABLES);
   if (version >= ARRIVAL_MIGRATION.version) tables.push(...MANAGEMENT_TABLES);
   else for (const name of MANAGEMENT_TABLES) data[name] = [];
+  if (version >= CUSTOMER_MIGRATION.version) tables.push(...CUSTOMER_TABLES);
+  else for (const name of CUSTOMER_TABLES) data[name] = [];
   for (const table of tables) {
     const count = await db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table}`);
     rows += count!.n; if (rows > LIMITS.rows) failBackup('備份記錄超出目前可安全還原的上限。');
@@ -231,12 +237,34 @@ function validateCancellationHistory(data: BackupData) {
   if (affected.size) failBackup('備份的訂單恢復或移除紀錄不一致。');
 }
 
+function validateCustomers(data:BackupData,shop:Row['id']) {
+  const invalid=():never=>failBackup('備份的客戶資料或訂單關聯無效。');
+  if (!Array.isArray(data.customers) || !Array.isArray(data.order_customers)) invalid();
+  const ids=new Set<Row['id']>(),linked=new Set<Row['id']>();
+  const orders=new Set(data.orders.map(o=>o.id));
+  for (const row of data.customers) {
+    exactKeys(row,['id','shop_id','name','contact','note','revision','created_at','updated_at']);
+    if (row.shop_id!==shop || typeof row.id!=='string' || !row.id.trim() || row.id.length>128 ||
+        ids.has(row.id) || !integer(row.revision) || Number(row.revision)<1 ||
+        ![row.created_at,row.updated_at].every(v=>typeof v==='string' && Number.isFinite(Date.parse(v)))) invalid();
+    try {validateCustomer(row as unknown as Customer);} catch {invalid();}
+    ids.add(row.id);
+  }
+  for (const row of data.order_customers) {
+    exactKeys(row,['order_id','shop_id','customer_id']);
+    if (row.shop_id!==shop || !ids.has(row.customer_id) || !orders.has(row.order_id) || linked.has(row.order_id)) invalid();
+    linked.add(row.order_id);
+  }
+  return ids;
+}
+
 function validateStructure(data: BackupData): BackupSummary {
   if (data.shops.length !== 1 || data.app_state.length !== 1 || data.backup_state.length !== 1) failBackup('只支援完整的單店舖本機檔案。');
   const state = data.app_state[0], shop = data.shops[0];
   exactKeys(state, ['id','profile_id','active_shop_id','locale','created_count','order_number_seq']);
   if (state.id !== 1 || state.active_shop_id !== shop.id || typeof state.profile_id !== 'string' || !state.profile_id || data.backup_state[0].id !== 1 || (data.backup_state[0].media_generation !== '' && !/^[a-f0-9-]{36}$/.test(String(data.backup_state[0].media_generation)))) failBackup('備份檔案設定無效。');
   for (const table of BASE_TABLES) for (const row of data[table]) if ('shop_id' in row && row.shop_id !== shop.id) failBackup('備份含不一致的店舖歸屬。');
+  const customerIds=validateCustomers(data,shop.id);
   validateManagement(data);
   validateFinancialLocks(data.orders, data.status_history);
   validateCancellationHistory(data);
@@ -284,7 +312,11 @@ function validateStructure(data: BackupData): BackupSummary {
   for (const row of [...data.payment_methods, ...data.order_payment_snapshots]) if (row.kind !== 'payment_link') checkPaymentAsset(paymentPayload(row));
   for (const row of data.drafts) {
     const draft = JSON.parse(String(row.payload));
-    if (draft.version===3) { captureCurrencyDraft(draft,String(row.shop_id)); continue; }
+    if (draft.version===3) {
+      const {customerId}=captureCurrencyDraft(draft,String(row.shop_id));
+      if(row.is_active && customerId && !customerIds.has(customerId)) failBackup('備份的客戶資料或訂單關聯無效。');
+      continue;
+    }
     exactKeys(draft, ['version','input']);
     if (draft.version === 2) continue; // Fully checked by awaited validateBackupPaymentLinks.
     if (draft.version !== 1 || !draft.input || !Array.isArray(draft.input.items) || draft.input.items.length > 20) failBackup('備份草稿格式不支援。');
@@ -388,7 +420,9 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
     const writable = await db.first<{user_version:number}>('PRAGMA user_version');
     if (writable!.user_version < REMOVAL_MIGRATION.version && data.status_history.some(e=>e.from_value==='cancelled'))
       failBackup('請更新 App 後再還原。');
-    const replaceTables = writable!.user_version >= ARRIVAL_MIGRATION.version ? TABLES : BASE_TABLES;
+    if (writable!.user_version < CUSTOMER_MIGRATION.version && CUSTOMER_TABLES.some(table=>data[table].length)) failBackup('請更新 App 後再還原。');
+    const replaceTables = writable!.user_version >= CUSTOMER_MIGRATION.version ? TABLES :
+      writable!.user_version >= ARRIVAL_MIGRATION.version ? V16_TABLES : BASE_TABLES;
     if (replaceTables === BASE_TABLES && MANAGEMENT_TABLES.some(table => data[table].length)) failBackup('請更新 App 後再還原。');
     for (const table of [...replaceTables].reverse()) await db.exec(`DELETE FROM ${table}`);
     for (const table of replaceTables) for (const row of data[table]) {

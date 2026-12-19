@@ -1,3 +1,5 @@
+import { CustomerPicker } from './Customers';
+import type { Customer } from '../data/customers';
 import { trackedEdits } from './arrivalPresentation';
 import { currencyOrderInput, currencyOrderToInput, draftCurrencyChangeNeedsConfirmation } from '../domain/currencyOrder';
 import { getCurrencyDefinition } from '../domain/staged/currency';
@@ -45,6 +47,8 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   // cannot fit at their minimum widths after this small width redistribution.
   const itemFieldsExpanded = expandedFields || width - insets.left - insets.right - 64 < 326 + Math.max(0, Math.ceil(30 * fontScale) - 32);
   const isNew = !orderId;
+  const customer=useRef<Customer|null>(null);
+  const [customerOpen,setCustomerOpen]=useState(false);
   const [form, setForm] = useState<OrderWriteInput | null>(null);
   const tracking = useRef<{
     items: OrderItem[]; snapshot: Awaited<ReturnType<typeof store.getOrderArrivals>>; removed: Set<string>;
@@ -105,12 +109,12 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   const persist = useCallback((value:OrderWriteInput,seq:number):Promise<boolean> => {
     if(!isNew) return Promise.resolve(true);
     if(closed.current || !request.current) return Promise.resolve(false);
-    const requestId=request.current, code=actualCurrency.current;
+    const requestId=request.current, code=actualCurrency.current, customerId=customer.current?.id;
     const write=draftWrites.current.then(async()=>{
       if(request.current!==requestId || actualCurrency.current!==code) return false;
       if(seq<=writtenSeq.current) return seq===writtenSeq.current;
       try {
-        const written=await store.saveCurrencyDraft(requestId,seq,currencyOrderInput(draftFromEditor(value),code),writtenSeq.current);
+        const written=await store.saveCurrencyDraft(requestId,seq,{...currencyOrderInput(draftFromEditor(value),code),customerId},writtenSeq.current);
         if(written) writtenSeq.current=seq;
         if(alive.current && seq===sequence.current) {
           setDraftError(written?'':'草稿未能儲存。');setDraftStatus(written?'草稿已儲存在此 iPhone':'草稿已關閉');
@@ -138,6 +142,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       } else {
         const draft = await store.openCurrencyDraft();
         if (active) {
+          customer.current=draft.customer??null;
           request.current = draft.requestId; sequence.current = draft.editSeq; writtenSeq.current=draft.editSeq;
           actualCurrency.current=draft.currency;setCurrency(draft.currency);setUsesDefault(draft.usesDefault);
           storedPayment.current = null;
@@ -222,7 +227,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       try {
         await draftWrites.current;
         if(!alive.current) return;
-        const changed=await store.changeDraftCurrency(request.current,writtenSeq.current,currencyOrderInput(value,code),next);
+        const changed=await store.changeDraftCurrency(request.current,writtenSeq.current,currencyOrderInput(value,code),next,customer.current?.id??null);
         if(!alive.current) return;
         reviewAttempt.current++;review.invalidate('idle');
         sequence.current=changed.editSeq;writtenSeq.current=changed.editSeq;
@@ -316,7 +321,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       if(options.paymentLinkConfirmationToken && review.commitOptions(value,code).paymentLinkConfirmationToken!==options.paymentLinkConfirmationToken) {
         throw new DomainError('payment_link_data','付款連結資料或確認會話無效，請重新核對。');
       }
-      const id = orderId ?? await store.createCurrencyOrder(request.current,currencyOrderInput(value,code),{...options,expectedDraftEditSeq:writtenSeq.current});
+      const id = orderId ?? await store.createCurrencyOrder(request.current,currencyOrderInput(value,code),{...options,customerId:customer.current?.id??null,expectedDraftEditSeq:writtenSeq.current});
       if (orderId) await store.updateCurrencyOrder(orderId,revision.current,currencyOrderInput(value,code),{...options,arrivalConfirmation:arrivalConfirmation ?? undefined});
       if(alive.current) router.replace({ pathname: '/order/[id]', params: { id } });
     } catch (cause) {
@@ -377,7 +382,14 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         </View>{isNew&&<Ionicons name="chevron-forward" size={16} color={color.muted} accessible={false}/>}
       </Pressable>
       <View style={f.section} onLayout={(event) => { sectionPositions.current.buyer = event.nativeEvent.layout.y; }}>
-        <SectionHeading title={tr("買家資料")} />
+        <SectionHeading title={tr("買家資料")} right={isNew && <TextAction title={tr('選擇客戶')} icon="people-outline"
+          disabled={busy || preparingReview} onPress={()=>{Keyboard.dismiss();setCustomerOpen(true);}}/>}/>
+        {isNew && customer.current && <View style={e.row}>
+          <Text style={[e.caption,{flex:1}]}>{tr`已關聯：${customer.current.name}`}</Text>
+          <TextAction title={tr('解除關聯')} disabled={busy || preparingReview} onPress={()=>{
+            customer.current=null; change({...form},'buyer');
+          }}/>
+        </View>}
         <CompactField ref={(ref) => { inputs.current.buyer = ref; }} accessibilityLabel={tr("買家標識（必填）")}
           leading={<Ionicons name="person-outline" size={18} color={color.ink} />} placeholder={tr("IG 用戶名、稱呼或客戶代號")}
           autoCapitalize="none" autoCorrect={false} value={form.buyer} editable={!busy} error={fields.buyer}
@@ -494,6 +506,12 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       </View>
     </View>
   </KeyboardAvoidingView>
+  {customerOpen && <CustomerPicker name={form.buyer} close={()=>setCustomerOpen(false)} select={row=>{
+    if (!alive.current || closed.current || saving.current) return;
+    customer.current=row;
+    setCustomerOpen(false);
+    change({...form,buyer:row.name},'buyer');
+  }}/>}
   {pickerOpen && <ProductPickerModal currency={currency} slots={productSlots(form)} onClose={()=>setPickerOpen(false)} onAdd={addProduct}/>}
   <Modal visible={currencyOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={()=>{if(!saving.current)setCurrencyOpen(false);}}>
     <SafeAreaView style={s.page} accessibilityViewIsModal><ScrollView contentContainerStyle={e.content}>

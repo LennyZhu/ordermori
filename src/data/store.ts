@@ -1,3 +1,5 @@
+import { CUSTOMER_MIGRATION, validateCustomer } from './customers.ts';
+import type { Customer, CustomerInput } from './customers.ts';
 import { eligibleCancellation, REMOVAL_MIGRATION, visibleOrder } from './cancelledOrders.ts';
 import { ARRIVAL_MIGRATION } from './arrivalMigration.ts';
 import { assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
@@ -34,6 +36,7 @@ import type { PaymentCopyKind } from '../domain/paymentMessage.ts';
 import { copyOrderWriteInput, linkError, samePaymentLinkSelection, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
 import type { DataDraft, LinkCommitOptions, LinkDraftInput, LinkReviewTarget, OrderWriteInput, PaymentLinkRuntime, StoredOrderDetail } from './paymentLinkData.ts';
 
+type CreateOptions = LinkCommitOptions & {customerId?:string|null};
 type OrderEditOptions = LinkCommitOptions & { arrivalConfirmation?: EditConfirmation };
 type Binding = string | number | null;
 export interface DatabasePort {
@@ -150,10 +153,78 @@ export class OrderStore {
         }
         if (activeVersion === ARRIVAL_MIGRATION.version) {
           await this.db.exec(REMOVAL_MIGRATION.sql);
-          await this.db.exec(`PRAGMA user_version=${REMOVAL_MIGRATION.version}`);
+          activeVersion = REMOVAL_MIGRATION.version;
+          await this.db.exec(`PRAGMA user_version=${activeVersion}`);
+        }
+        if (activeVersion === REMOVAL_MIGRATION.version) {
+          await this.db.exec(CUSTOMER_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${CUSTOMER_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
+    });
+  }
+  private async ownedCustomer(id:string,shop:string) {
+    const row=await this.db.first<Customer>('SELECT * FROM customers WHERE id=? AND shop_id=?',[id,shop]);
+    if (!row) throw new DomainError('missing','找不到此客戶，請重新選擇。');
+    return row;
+  }
+  async listCustomers(search='') {
+    return this.enqueue(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const term=search.trim().toLowerCase();
+      const rows=await this.db.all<Customer>('SELECT * FROM customers WHERE shop_id=? ORDER BY name COLLATE NOCASE,id',[shop]);
+      return term ? rows.filter(row=>[row.name,row.contact,row.note].some(text=>text.toLowerCase().includes(term))) : rows;
+    });
+  }
+  async getCustomer(id:string) {
+    return this.enqueue(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const customer=await this.ownedCustomer(id,shop);
+      const orders=await this.db.all<CurrencyHomeData['orders'][number]>(`SELECT orders.* FROM order_customers c
+        JOIN orders ON orders.id=c.order_id AND orders.shop_id=c.shop_id
+        WHERE c.shop_id=? AND c.customer_id=? AND ${visibleOrder('orders.id')}
+        ORDER BY orders.created_at DESC,orders.order_number DESC`,[shop,id]);
+      orders.forEach(row=>currencyContext(row));
+      const unpaid=orders.filter(o=>o.order_status==='active' && o.payment_status==='unpaid').length;
+      const pending=orders.filter(o=>o.order_status==='active' && o.payment_status==='paid' && o.fulfillment_status==='pending').length;
+      const canDelete=!orders.length && !(await this.customerInUse(id,shop));
+      return {customer,orders,unpaid,pending,canDelete};
+    });
+  }
+  async saveCustomer(input:Pick<CustomerInput,'name'> & Partial<CustomerInput>, existing?:Pick<Customer,'id'|'revision'>) {
+    const name=typeof input.name==='string' ? input.name.trim() : '';
+    const contact=typeof input.contact==='string' ? input.contact.trim() : input.contact??'';
+    const note=input.note??'';
+    validateCustomer({name,contact,note});
+    const prior=existing && {...existing};
+    return this.manage(async()=>{
+      const shop=(await this.state()).active_shop_id,now=this.now(),id=prior ? prior.id : this.newId();
+      if (prior) {
+        const result=await this.db.run(`UPDATE customers SET name=?,contact=?,note=?,updated_at=?,revision=revision+1
+          WHERE shop_id=? AND id=? AND revision=?`,[name,contact,note,now,shop,id,prior.revision]);
+        if (result.changes!==1) conflict();
+      } else {
+        await this.db.run('INSERT INTO customers(id,shop_id,name,contact,note,revision,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)',
+          [id,shop,name,contact,note,now,now]);
+      }
+      return this.ownedCustomer(id,shop);
+    });
+  }
+  private async customerInUse(id:string,shop:string) {
+    const draft=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE shop_id=? AND is_active=1',[shop]);
+    if (draft && this.currencyDraftRow(draft).customerId===id) return true;
+    // Removed orders still own their historical links.
+    return !!await this.db.first('SELECT 1 FROM order_customers WHERE shop_id=? AND customer_id=? LIMIT 1',[shop,id]);
+  }
+  async deleteCustomer(id:string,revision:number) {
+    return this.manage(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const customer=await this.ownedCustomer(id,shop);
+      if (customer.revision!==revision) conflict();
+      if (await this.customerInUse(id,shop))
+        throw new DomainError('locked','客戶仍有草稿或歷史訂單，無法刪除。');
+      await this.db.run('DELETE FROM customers WHERE shop_id=? AND id=?',[shop,id]);
     });
   }
   async listProducts(search = ''): Promise<CatalogProduct[]> {
@@ -273,13 +344,15 @@ export class OrderStore {
     }
     return {...envelope,requestId:row.request_id,shopId:row.shop_id,editSeq:row.edit_seq};
   }
-  async openCurrencyDraft():Promise<CurrencyDraft & { usesDefault: boolean }> {
+  async openCurrencyDraft():Promise<CurrencyDraft & { usesDefault: boolean; customer?:Customer }> {
     return this.enqueue(()=>this.atomic(async()=>{
       const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1');
       if(row) {
         if(row.shop_id!==state.active_shop_id) throw currencyError();
         for(const [id,review] of this.linkReviews) if('requestId' in review.target && review.target.requestId===row.request_id) this.linkReviews.delete(id);
-        return {...this.currencyDraftRow(row),usesDefault:false};
+        const draft=this.currencyDraftRow(row);
+        const customer=draft.customerId ? await this.ownedCustomer(draft.customerId,row.shop_id) : undefined;
+        return {...draft,customer,usesDefault:false};
       }
       const shop=await this.db.first<{default_currency:string}>('SELECT default_currency FROM shops WHERE id=?',[state.active_shop_id]);
       const currency=supportedCurrency(shop?.default_currency),input:OrderWriteInput=blankInput(this.newId());
@@ -301,6 +374,7 @@ export class OrderStore {
       if(!row || row.edit_seq>editSeq) return false;
       if(expectedEditSeq!==undefined && (row.edit_seq!==expectedEditSeq || editSeq<=expectedEditSeq)) return false;
       const before=this.currencyDraftRow(row),next=captureCurrencyDraft(JSON.parse(serialized),state.active_shop_id);
+      if(next.customerId) await this.ownedCustomer(next.customerId,state.active_shop_id);
       if((next.currency!==before.currency || next.minorUnitDigits!==before.minorUnitDigits) && (!pristineCurrencyDraft(before) || !pristineCurrencyDraft(next))) throw currencyError();
       if(next.input.payment?.kind==='payment_link') {
         const method=await this.linkMethod();
@@ -310,7 +384,7 @@ export class OrderStore {
       this.emit();return true;
     }));
   }
-  async changeDraftCurrency(requestId:string, expectedEditSeq:number, source:CurrencyOrderInput, currency:CurrencyCode):Promise<CurrencyDraft> {
+  async changeDraftCurrency(requestId:string, expectedEditSeq:number, source:CurrencyOrderInput, currency:CurrencyCode, customerId?:string|null):Promise<CurrencyDraft> {
     const captured=captureCurrencyInput({...source,input:{...source.input,payment:undefined}});
     currency=supportedCurrency(currency);
     const result=await this.enqueue(async()=>{
@@ -321,6 +395,11 @@ export class OrderStore {
         const before=this.currencyDraftRow(row);
         if(before.currency!==captured.currency || before.minorUnitDigits!==captured.minorUnitDigits || currency===before.currency) throw currencyError();
         const next=resetDraftCurrency(captured.input,currency),editSeq=expectedEditSeq+1;
+        const linkedId=customerId===undefined ? before.customerId : customerId;
+        if (linkedId!=null) {
+          await this.ownedCustomer(linkedId,state.active_shop_id);
+          next.customerId=linkedId;
+        }
         await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1',[JSON.stringify(next),editSeq,this.now()]);
         return {...next,requestId,shopId:state.active_shop_id,editSeq};
       });
@@ -336,7 +415,7 @@ export class OrderStore {
       if(!row || row.edit_seq!==editSeq) throw currencyError();
       const draft=this.currencyDraftRow(row),product=await this.db.first<CatalogProduct>('SELECT * FROM catalog_products WHERE id=? AND shop_id=?',[productId,state.active_shop_id]);
       if(!product || product.revision!==productRevision) throw currencyError();
-      const next:CurrencyDraftEnvelope={version:3,currency:draft.currency,minorUnitDigits:draft.minorUnitDigits,
+      const next:CurrencyDraftEnvelope={customerId:draft.customerId,version:3,currency:draft.currency,minorUnitDigits:draft.minorUnitDigits,
         input:appendCurrencyCatalogProduct(draft.input,product,rowId,draft.currency)};
       await this.db.run('UPDATE drafts SET payload=?,edit_seq=edit_seq+1,updated_at=? WHERE id=1',[JSON.stringify(next),this.now()]);
       this.emit();return {...next,requestId,shopId:state.active_shop_id,editSeq:editSeq+1};
@@ -901,7 +980,7 @@ export class OrderStore {
       if (revision !== order.revision || (action !== 'restore' && action !== 'remove')) conflict();
       currencyContext(order);
       const schema = await this.db.first<{user_version:number}>('PRAGMA user_version');
-      if (schema?.user_version !== REMOVAL_MIGRATION.version || !eligibleCancellation(order,await this.lifecycleHistory(id)))
+      if (!schema || schema.user_version < REMOVAL_MIGRATION.version || schema.user_version > SCHEMA_VERSION || !eligibleCancellation(order,await this.lifecycleHistory(id)))
         throw new DomainError('locked','此訂單不可恢復或移除。');
       await assertOrderEvidence(this.db,order);
       const now = this.now(), restore = action === 'restore';
@@ -993,17 +1072,17 @@ export class OrderStore {
       return this.internalNote(order);
     });
   }
-  async createOrder(requestId: string, input: OrderWriteInput, options: LinkCommitOptions = {}): Promise<string> {
+  async createOrder(requestId: string, input: OrderWriteInput, options: CreateOptions = {}): Promise<string> {
     assertLegacyCurrency(input);
     return this.createOrderCore(requestId,input,options);
   }
-  async createCurrencyOrder(requestId: string, value: CurrencyOrderInput, options: LinkCommitOptions = {}): Promise<string> {
+  async createCurrencyOrder(requestId: string, value: CurrencyOrderInput, options: CreateOptions = {}): Promise<string> {
     const captured=captureCurrencyInput(value);
     return this.createOrderCore(requestId,captured.input,options,captured);
   }
-  private async createOrderCore(requestId: string, input: OrderWriteInput, options: LinkCommitOptions, currencyInput?: CurrencyOrderInput): Promise<string> {
+  private async createOrderCore(requestId: string, input: OrderWriteInput, options: CreateOptions, currencyInput?: CurrencyOrderInput): Promise<string> {
     input = copyOrderWriteInput(input);
-    const {paymentLinkConfirmationToken:token,expectedDraftEditSeq}=options;
+    const {paymentLinkConfirmationToken:token,expectedDraftEditSeq,customerId}=options;
     return this.enqueue(async () => {
       const grant = await this.entitlements.refresh();
       let usedLinkToken = false;
@@ -1020,6 +1099,8 @@ export class OrderStore {
         if (await this.db.first('SELECT request_id FROM quota_events WHERE request_id=?', [requestId])) throw new DomainError('request_created', '這份草稿已曾建立正式訂單；還原不會重發建立次數，請另開新草稿。');
         if(currencyInput && expectedDraftEditSeq!==undefined && active.edit_seq!==expectedDraftEditSeq) throw currencyError();
         const draft=this.currencyDraftRow(active);
+        const linkedId=customerId===undefined ? draft.customerId : customerId;
+        if(linkedId!=null) await this.ownedCustomer(linkedId,state.active_shop_id);
         if (!currencyInput) assertHkdRecord({currency:draft.currency,minor_unit_digits:draft.minorUnitDigits});
         else if(currencyInput.currency!==draft.currency || currencyInput.minorUnitDigits!==draft.minorUnitDigits) throw currencyError();
         const values = currencyInput ? evaluateCurrencyOrder({...currencyInput,input}) : evaluate({ ...input, payment: undefined });
@@ -1037,6 +1118,7 @@ export class OrderStore {
           VALUES(?,?,?,?,?,?,?,'active','unpaid','pending',?,?,?,?,?,?,?,?${currencyInput ? ',?,?' : ''})`,
         [orderId, shop.id, `OM-${String(ordinal).padStart(6, '0')}`, requestId, values.buyer, shop.name, shop.description,
           values.shippingMethod, values.subtotal, values.discount, values.shipping, values.total, values.note, now, now, ...(currencyInput ? [draft.currency,draft.minorUnitDigits] : [])]);
+        if (linkedId!=null) await this.db.run('INSERT INTO order_customers(order_id,shop_id,customer_id) VALUES(?,?,?)',[orderId,shop.id,linkedId]);
         for (const [position,item] of values.items.entries()) await insertLine(this.db,this.newId(),orderId,shop.id,position,item);
         if (await hasManagement(this.db) && (await settings(this.db,shop.id)).enabled)
           await initializeItems(this.db,orderId,shop.id,now);

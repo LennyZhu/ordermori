@@ -521,3 +521,27 @@ test('[131] cancelled order actions use bilingual confirmation sheets, allow bac
   assert.equal(title(render(),'Remove Order'),undefined);
   await translations('zh-HK');
 });
+
+test('[140] order home opens customers and quick creation returns an explicit selection in both languages',async t=>{
+  const f=await fixture(),s=f.store;
+  t.after(()=>f.db.close());
+  for(const locale of ['zh-HK','en']){
+    await translations(locale);
+    const screen=ui({store:s,changes:{version:0},pro:{hasPro:false}});
+    const home=screen.mount(screen.load('app/(tabs)/index.tsx').default);
+    const list=find(home(),n=>n.type==='FlatList');
+    const zh=locale==='zh-HK';
+    title(list.props.ListHeaderComponent,zh?'客戶管理':'Customers').props.onPress();
+    assert.equal(screen.paths[0],'/customers');
+    const {CustomerDirectory,CustomerForm}=screen.load('src/ui/Customers.tsx');
+    let selected;
+    const picker=screen.mount(CustomerDirectory,{select:row=>{selected=row;},close:()=>{},initialName:'Buyer'});
+    title(picker().props.ListHeaderComponent,zh?'新增客戶':'Add customer').props.onPress();
+    const editor=screen.mount(CustomerForm,picker().props);
+    title(editor(),zh?'儲存客戶':'Save customer').props.onPress();
+    await s.getShopArrivalSettings(); await settle();
+    assert.equal(selected.name,'Buyer');
+    assert.equal((await s.getCustomer(selected.id)).orders.length,0);
+  }
+  await translations('zh-HK');
+});

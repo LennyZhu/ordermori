@@ -7,6 +7,7 @@ export interface ManagementImpact {
   readonly arrivals: Counts;
   readonly notes: Counts;
   readonly settings: Counts;
+  readonly customers?: number;
   readonly cancellations?: number;
   readonly total: number;
 }
@@ -49,8 +50,19 @@ export function managementImpact(local: BackupData, incoming: BackupData): Manag
   for (const key of new Set([...before.keys(),...after.keys()])) {
     if (JSON.stringify(before.get(key)) !== JSON.stringify(after.get(key))) cancellations++;
   }
-  const total = cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
-  return Object.freeze({ arrivals,notes,settings,...(cancellations ? {cancellations} : {}),total });
+  const profiles = new Map(incoming.customers.map(row=>[row.id,row]));
+  const links = new Map(incoming.order_customers.map(row=>[row.order_id,row]));
+  const affected = new Set<string>();
+  for (const row of local.customers) {
+    const next=profiles.get(row.id);
+    if (!next || Object.keys(row).some(k=>row[k]!==next[k])) affected.add(String(row.id));
+  }
+  for (const row of local.order_customers) {
+    const next=links.get(row.order_id);
+    if (next?.customer_id!==row.customer_id || next?.shop_id!==row.shop_id) affected.add(String(row.customer_id));
+  }
+  const total = affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
+  return Object.freeze({ arrivals,notes,settings,...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
 }
 
 // Bind both complete validated snapshots, including unchanged records. Keep the

@@ -34,7 +34,7 @@ export function assertPaymentCurrency(kind: unknown, currency: CurrencyCode) {
 export interface CurrencyOrderInput {
   version: 3; currency: CurrencyCode; minorUnitDigits: 0 | 2; input: OrderWriteInput;
 }
-export interface CurrencyDraftEnvelope extends Omit<CurrencyOrderInput, 'input'> { input: OrderWriteInput | LinkDraftInput }
+export interface CurrencyDraftEnvelope extends Omit<CurrencyOrderInput, 'input'> { customerId?: string; input: OrderWriteInput | LinkDraftInput }
 export interface CurrencyDraft extends CurrencyDraftEnvelope { requestId: string; shopId: string; editSeq: number }
 export type CurrencyOrder = Order & { currency: CurrencyCode; minor_unit_digits: 0 | 2 };
 export type CurrencyHomeData = Omit<HomeData,'orders'> & {orders:CurrencyOrder[]};
@@ -61,7 +61,13 @@ export function captureCurrencyInput(value: CurrencyOrderInput): CurrencyOrderIn
 }
 export function captureCurrencyDraft(value: CurrencyDraftEnvelope, shopId: string): CurrencyDraftEnvelope {
   // Draft link selections have raw URL text, never order consent or capabilities.
-  const copy = captureCurrencyInput(value as CurrencyOrderInput);
+  keys(value,['version','currency','minorUnitDigits','input','customerId']);
+  const {customerId,...source}=value;
+  const copy: CurrencyDraftEnvelope = captureCurrencyInput(source as CurrencyOrderInput);
+  if (customerId!==undefined) {
+    if (typeof customerId!=='string' || !customerId.trim() || customerId.length>128) throw currencyError();
+    copy.customerId=customerId;
+  }
   if (value.input.payment?.kind==='payment_link') {
     return {...copy,input:validateLinkDraft(value.input,shopId)};
   }

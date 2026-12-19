@@ -13,6 +13,8 @@ export default function RootLayout() {
     <Stack screenOptions={{ header: (props) => <TaskHeader {...props} />, contentStyle: { backgroundColor: color.bg } }}>
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="settings/index" options={{ title: tr('設定') }} />
+      <Stack.Screen name="customers/index" options={{ title: tr('客戶管理') }} />
+      <Stack.Screen name="customers/[id]" options={{ title: tr('客戶詳情') }} />
       <Stack.Screen name="order/new" options={{ title: tr("新增訂單") }} />
       <Stack.Screen name="order/[id]" options={{ title: tr("訂單詳情") }} />
       <Stack.Screen name="order/edit/[id]" options={{ title: tr("修改訂單") }} />
