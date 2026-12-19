@@ -8,7 +8,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { usePro } from '../../../src/ui/usePro';
 import { useApp } from '../../../src/AppProvider';
-import { DomainError, editable, errorMessage } from '../../../src/domain/model';
+import { DomainError, canSetNoticePreferences, errorMessage } from '../../../src/domain/model';
 import { buildNotice, firstNoticeLocale, noticeFileLocale, noticeFileBranding, noticeSourceKey, templateName, noticeLocaleName, NOTICE_LOCALES, NOTICE_TEMPLATES } from '../../../src/domain/notice';
 import type { NoticeContext, NoticeDocument, NoticeFileRecord, NoticePreferences, NoticeLocale, NoticeTemplate } from '../../../src/domain/notice';
 import { noticeFailure } from '../../../src/domain/noticeDiagnostics';
@@ -141,7 +141,7 @@ export default function NoticeScreen() {
     </SafeAreaView>;
   }
   if (!context || context.detail.order.id !== id) return <Loading />;
-  const canEdit = editable(context.detail.order, context.detail.financialState);
+  const canEdit = canSetNoticePreferences(context.detail.order, context.detail.financialState);
   const nativeReady = !!UIManager.getViewManagerConfig('RNSVGSvgView');
   const selectedTemplate = selection?.template ?? context.preferences.template;
   const selectedLocale = selection?.locale ?? context.preferences.locale;

@@ -41,12 +41,12 @@ export interface Account {
   shop_id:string; customer_id:string; currency:CurrencyCode; balance:number; revision:number;
 }
 export interface Entry extends Pick<Account,'shop_id'|'customer_id'|'currency'> {
-  id:string; position:number; kind:'deposit'|'refund'|'reversal'; original_id:string|null;
+  id:string; position:number; kind:'deposit'|'refund'|'reversal'|'apply'|'return'; original_id:string|null;
   delta:number; balance_after:number; occurred_on:string; note:string; recorded_at:string;
 }
 export interface Posting {
   shopId:string; customerId:string; customerRevision:number; currency:CurrencyCode; revision:number;
-  requestId:string; kind:Entry['kind']; originalId?:string; amount:string; date:string; note:string;
+  requestId:string; kind:'deposit'|'refund'|'reversal'; originalId?:string; amount:string; date:string; note:string;
 }
 
 export function calendarDate(date:Date) {
@@ -67,20 +67,35 @@ const key=(row:Pick<Account,'shop_id'|'customer_id'|'currency'>)=>JSON.stringify
 
 // Only posting order determines balances. Customer-supplied dates can be backdated.
 export function reconcile(accounts:Account[],entries:Entry[]) {
-  const totals=new Map<string,{balance:number;revision:number}>();
+  const debits=new Map<string,import('./orderCredit.ts').CreditEvent>();
+  const returned=new Set<string>();
+  const totals=new Map<string,{balance:number;revision:number;reserved:number}>();
   const remaining=new Map<string,number>(),ids=new Set<string>();
   for(const a of accounts) {
     if(!exact(a,accountFields) || !isSupportedCurrency(a.currency) || totals.has(key(a)) ||
       !Number.isSafeInteger(a.revision) || a.revision<1 || !Number.isSafeInteger(a.balance)) invalid();
-    totals.set(key(a),{balance:0,revision:0});
+    totals.set(key(a),{balance:0,revision:0,reserved:0});
   }
   for(const row of [...entries].sort((a,b)=>a.position-b.position)) {
     const total=totals.get(key(row))??invalid();
-    if(!exact(row,entryFields) || !validId(row.id) || ids.has(row.id) || row.position!==total.revision+1 ||
+    const credit=row.kind==='apply'||row.kind==='return';
+    if(!exact(row,credit?[...entryFields,'snapshot_hash','order_id','request_id','order_total']:entryFields) || !validId(row.id) || ids.has(row.id) || row.position!==total.revision+1 ||
        !validDate(row.occurred_on) || typeof row.recorded_at!=='string' || !Number.isFinite(Date.parse(row.recorded_at)) ||
        !validNote(row.note) || !Number.isSafeInteger(row.delta) || !row.delta) invalid();
     ids.add(row.id);
-    if(row.kind==='reversal') {
+    if(credit) {
+      const event=row as import('./orderCredit.ts').CreditEvent;
+      if(!/^[a-f0-9]{64}$/.test(event.snapshot_hash)||!validId(event.order_id)||!validId(event.request_id)||!Number.isSafeInteger(event.order_total)||event.order_total<Math.abs(event.delta)) invalid();
+      if(event.kind==='apply') {
+        if(event.delta>=0 || event.original_id!==null || debits.has(event.order_id)) invalid();
+        debits.set(event.order_id,event);
+      } else {
+        const debit=debits.get(event.order_id)??invalid();
+        if(returned.has(event.order_id)||event.original_id!==debit.id || key(event)!==key(debit) || event.delta!==-debit.delta ||
+           event.request_id!==debit.request_id || event.order_total!==debit.order_total || event.snapshot_hash!==debit.snapshot_hash || event.note!==debit.note) invalid();
+        returned.add(event.order_id);
+      }
+    } else if(row.kind==='reversal') {
       const source=JSON.stringify([key(row),row.original_id]);
       const left=remaining.get(source)??invalid();
       if(Math.sign(left)===Math.sign(row.delta) || Math.abs(row.delta)>Math.abs(left)) invalid();
@@ -89,9 +104,10 @@ export function reconcile(accounts:Account[],entries:Entry[]) {
       if(row.original_id!==null || row.kind!==(row.delta>0?'deposit':'refund')) invalid();
       remaining.set(JSON.stringify([key(row),row.id]),row.delta);
     }
+    if(credit) total.reserved-=row.delta;
     total.revision++;
     total.balance+=row.delta;
-    if(total.balance<0 || !Number.isSafeInteger(total.balance) || row.balance_after!==total.balance) invalid();
+    if(total.balance<0 || !Number.isSafeInteger(total.balance+total.reserved) || row.balance_after!==total.balance) invalid();
   }
   for(const a of accounts) {
     const total=totals.get(key(a))!;
@@ -103,6 +119,10 @@ export async function readAccounts(db:DatabasePort,shop:string,customer:string) 
   const params=[shop,customer];
   const accounts=await db.all<Account>('SELECT * FROM prepayment_accounts WHERE shop_id=? AND customer_id=?',params);
   const entries=await db.all<Entry>('SELECT * FROM prepayment_entries WHERE shop_id=? AND customer_id=? ORDER BY position DESC',params);
+  if((await db.first<{user_version:number}>('PRAGMA user_version'))!.user_version>=20) {
+    entries.push(...await db.all<Entry>('SELECT * FROM order_credit_events WHERE shop_id=? AND customer_id=?',params));
+    entries.sort((a,b)=>b.position-a.position);
+  }
   reconcile(accounts,entries);
   return SUPPORTED_CURRENCIES.map(currency=>({
     ...accounts.find(a=>a.currency===currency)??{shop_id:shop,customer_id:customer,currency,balance:0,revision:0},
@@ -111,7 +131,7 @@ export async function readAccounts(db:DatabasePort,shop:string,customer:string) 
 }
 export type Statement=Awaited<ReturnType<typeof readAccounts>>[number];
 export function reversible(account:Statement,entry:Entry) {
-  if(entry.kind==='reversal') return 0;
+  if(entry.kind!=='deposit' && entry.kind!=='refund') return 0;
   return Math.abs(entry.delta)-account.entries.reduce((n,e)=>e.original_id===entry.id?n+Math.abs(e.delta):n,0);
 }
 
@@ -135,7 +155,9 @@ export function previewPosting(account:Statement,input:Posting,now:Date) {
   }
   const balance=account.balance+delta;
   if(balance<0) throw new DomainError('validation','可用預付款不足。');
-  if(!Number.isSafeInteger(balance)) throw new DomainError('validation','預付款結餘超出可記錄範圍。');
+  // Reserve enough integer range to return every outstanding order in full.
+  const reserved=account.entries.reduce((sum,e)=>e.kind==='apply'||e.kind==='return'?sum-e.delta:sum,0);
+  if(!Number.isSafeInteger(balance+reserved)) throw new DomainError('validation','預付款結餘超出可記錄範圍。');
   return {delta,balance};
 }
 

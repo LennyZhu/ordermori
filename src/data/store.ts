@@ -1,3 +1,5 @@
+import { CREDIT_MIGRATION, creditError, postCredit, readCredit, repairPreviewCreditSchema } from './orderCredit.ts';
+import type { Credit } from './orderCredit.ts';
 import { PREPAYMENT_MIGRATION, postEntry, readAccounts } from './prepayments.ts';
 import type { Posting } from './prepayments.ts';
 import { CUSTOMER_MIGRATION, validateCustomer } from './customers.ts';
@@ -17,7 +19,7 @@ import type { ArrivalItem, ArrivalStatus, ArrivalTarget, ArrivalSummary, EditCon
 import { assertOrderEvidence, recordFinancialEvidence } from './financialLockLedger.ts';
 import { normalizeProduct, normalizeCurrencyProduct, appendCurrencyCatalogProduct } from '../domain/catalog.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
-import { DomainError, blankInput, countChars, editable, evaluate, financialProtectionMessage, financialState, transition } from '../domain/model.ts';
+import { DomainError, blankInput, countChars, canSetNoticePreferences, editable, evaluate, financialProtectionMessage, financialState, transition } from '../domain/model.ts';
 import { freeEntitlements } from '../domain/pro.ts';
 import type { EntitlementAccess } from '../domain/pro.ts';
 import { freeOrderPermission } from '../domain/quota.ts';
@@ -38,7 +40,7 @@ import type { PaymentCopyKind } from '../domain/paymentMessage.ts';
 import { copyOrderWriteInput, linkError, samePaymentLinkSelection, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
 import type { DataDraft, LinkCommitOptions, LinkDraftInput, LinkReviewTarget, OrderWriteInput, PaymentLinkRuntime, StoredOrderDetail } from './paymentLinkData.ts';
 
-type CreateOptions = LinkCommitOptions & {customerId?:string|null};
+type CreateOptions = LinkCommitOptions & {customerId?:string|null;credit?:Credit};
 type OrderEditOptions = LinkCommitOptions & { arrivalConfirmation?: EditConfirmation };
 type Binding = string | number | null;
 export interface DatabasePort {
@@ -165,7 +167,13 @@ export class OrderStore {
         }
         if (activeVersion === CUSTOMER_MIGRATION.version) {
           await this.db.exec(PREPAYMENT_MIGRATION.sql);
-          await this.db.exec(`PRAGMA user_version=${PREPAYMENT_MIGRATION.version}`);
+          activeVersion=PREPAYMENT_MIGRATION.version;
+          await this.db.exec(`PRAGMA user_version=${activeVersion}`);
+        }
+        if(activeVersion===CREDIT_MIGRATION.version) await repairPreviewCreditSchema(this.db);
+        if(activeVersion===PREPAYMENT_MIGRATION.version) {
+          await this.db.exec(CREDIT_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${CREDIT_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -592,22 +600,23 @@ export class OrderStore {
   async preparePaymentLinkReview(target: LinkReviewTarget, input: OrderWriteInput) {
     assertLegacyCurrency(input); const review=await this.prepareLinkReview(target,input); return {...review,currency:'HKD' as const};
   }
-  async prepareCurrencyPaymentLinkReview(target: LinkReviewTarget, value: CurrencyOrderInput) {
-    const captured=captureCurrencyInput(value); return this.prepareLinkReview(target,captured.input,captured);
+  async prepareCurrencyPaymentLinkReview(target: LinkReviewTarget, value: CurrencyOrderInput, prepaid=0) {
+    const captured=captureCurrencyInput(value); return this.prepareLinkReview(target,captured.input,captured,prepaid);
   }
-  private async prepareLinkReview(target: LinkReviewTarget, input: OrderWriteInput, currencyInput?: CurrencyOrderInput) {
+  private async prepareLinkReview(target: LinkReviewTarget, input: OrderWriteInput, currencyInput?: CurrencyOrderInput, prepaid=0) {
     const captured = copyOrderWriteInput(input), scopedTarget = { ...target };
     return this.enqueue(() => this.atomic(async () => {
       const actual = await this.linkTarget(scopedTarget);
       if(!currencyInput && actual.currency!=='HKD') throw currencyUnavailable();
       if(currencyInput && (currencyInput.currency!==actual.currency || currencyInput.minorUnitDigits!==actual.minorUnitDigits)) throw currencyError();
       const values = currencyInput ? evaluateCurrencyOrder({...currencyInput,input:captured}) : evaluate({ ...captured, payment: undefined });
+      if(!Number.isSafeInteger(prepaid)||prepaid<0||prepaid>=values.total||(prepaid && 'orderId' in scopedTarget)) throw linkError();
       if (captured.payment?.kind !== 'payment_link' || captured.payment.confirmed) throw linkError();
-      const selection = await validateCurrencyPaymentLinkSnapshot(captured.payment, { ...actual, totalMinor: values.total, currency:actual.currency,minorUnitDigits:actual.minorUnitDigits }, this.linkRuntime.sha256);
+      const selection = await validateCurrencyPaymentLinkSnapshot(captured.payment, { ...actual, totalMinor: values.total-prepaid, currency:actual.currency,minorUnitDigits:actual.minorUnitDigits }, this.linkRuntime.sha256);
       const existing = 'orderId' in scopedTarget ? await this.readOrderPayment(await this.ownedOrder(scopedTarget.orderId)) : null;
       await this.assertLinkMethod(selection, existing);
       validateCurrentPaymentUrl(selection.paymentUrl);
-      const binding: PaymentLinkBindingInput = { ...selection, requestId: actual.requestId, totalMinor: values.total, currency:actual.currency,minorUnitDigits:actual.minorUnitDigits };
+      const binding: PaymentLinkBindingInput = { ...selection, requestId: actual.requestId, totalMinor: values.total-prepaid, currency:actual.currency,minorUnitDigits:actual.minorUnitDigits };
       const proof = await buildCurrencyPaymentLinkConfirmation(binding, this.linkRuntime.sha256);
       const reviewId = this.linkRuntime.nonce();
       if (!reviewId || this.linkReviews.has(reviewId)) throw linkError();
@@ -615,7 +624,7 @@ export class OrderStore {
       const expiresAtMs = this.linkRuntime.nowMs() + 10 * 60 * 1000;
       this.linkReviews.set(reviewId, { target: scopedTarget, key: actual.key, editSeq: actual.editSeq, sourceHash: proof.sourceHash, expires: expiresAtMs, token: null });
       return { reviewId, serviceName: selection.serviceName, accountName: selection.accountName, paymentUrl: selection.paymentUrl,
-        displayHost: validatePaymentUrl(selection.paymentUrl).displayHost, totalMinor: values.total, currency: actual.currency, minorUnitDigits:actual.minorUnitDigits, expiresAtMs };
+        displayHost: validatePaymentUrl(selection.paymentUrl).displayHost, totalMinor: values.total-prepaid, currency: actual.currency, minorUnitDigits:actual.minorUnitDigits, expiresAtMs };
     }));
   }
   // A3 must call this only from an explicit merchant confirmation action.
@@ -648,11 +657,11 @@ export class OrderStore {
       return payment;
     }
     return validateCurrencyPaymentLinkSnapshot(JSON.parse(row.payload), { shopId: order.shop_id, requestId: order.creation_request_id,
-      totalMinor: order.total_cents, ...currencyContext(order) }, this.linkRuntime.sha256);
+      totalMinor: order.total_cents-(order.prepaid_minor??0), ...currencyContext(order) }, this.linkRuntime.sha256);
   }
   private async saveLinkPayment(order: Order, selection: PaymentLinkSnapshotV2, existing: StagedPaymentSnapshot | null, target: LinkReviewTarget, token?: string) {
     const actual = await this.linkTarget(target);
-    const context = { shopId: order.shop_id, requestId: order.creation_request_id, totalMinor: order.total_cents, ...currencyContext(order) };
+    const context = { shopId: order.shop_id, requestId: order.creation_request_id, totalMinor: order.total_cents-(order.prepaid_minor??0), ...currencyContext(order) };
     // Validate the new data as unconfirmed first; only Store authorization can
     // introduce consent. Exact-field validation still sees every supplied key.
     if (typeof selection.confirmed !== 'boolean' || (!selection.confirmed && (selection.confirmedAt !== null || selection.confirmation !== null)) || (token && selection.confirmed)) throw linkError();
@@ -756,7 +765,7 @@ export class OrderStore {
         const context = await this.noticeContext(id);
         if (context.detail.order.revision !== orderRevision || context.preferences.revision !== expected) throw new DomainError('conflict', '訂單或通知設定已更新，請重新開啟。');
         if (context.detail.financialState === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
-        if (!editable(context.detail.order, context.detail.financialState)) throw new DomainError('locked', '對外快照已鎖定，不能改寫通知設定。');
+        if (!canSetNoticePreferences(context.detail.order, context.detail.financialState)) throw new DomainError('locked', '對外快照已鎖定，不能改寫通知設定。');
         if (!NOTICE_TEMPLATES.includes(input.template) || !isNoticeLocale(input.locale ?? context.preferences.locale) || typeof input.includeNote !== 'boolean') throw new DomainError('notice', '通知設定無效。');
         if (input.confirmedNote !== undefined && (!input.includeNote || input.confirmedNote !== context.detail.order.note)) throw new DomainError('conflict', '備註已改變，請重新核對是否提供給客人。');
         if (input.includeNote && !context.preferences.includeNote && input.confirmedNote === undefined) throw new DomainError('notice', '請先明確確認客戶可見備註。');
@@ -989,7 +998,7 @@ export class OrderStore {
         if (!(cause instanceof DomainError && cause.code === 'locked')) throw cause;
         evidenceValid = false;
       }
-      const canManageCancelled = evidenceValid && order.order_status === 'cancelled' &&
+      const canManageCancelled = !order.prepaid_minor && evidenceValid && order.order_status === 'cancelled' &&
         eligibleCancellation(order,await this.lifecycleHistory(id));
       return { canManageCancelled, evidenceValid, orderId:id, orderRevision:order.revision, settings:await settings(this.db,order.shop_id),
         ...await arrivalItems(this.db,order) };
@@ -1004,7 +1013,7 @@ export class OrderStore {
       if (revision !== order.revision || (action !== 'restore' && action !== 'remove')) conflict();
       currencyContext(order);
       const schema = await this.db.first<{user_version:number}>('PRAGMA user_version');
-      if (!schema || schema.user_version < REMOVAL_MIGRATION.version || schema.user_version > SCHEMA_VERSION || !eligibleCancellation(order,await this.lifecycleHistory(id)))
+      if (!schema || schema.user_version < REMOVAL_MIGRATION.version || schema.user_version > SCHEMA_VERSION || order.prepaid_minor || !eligibleCancellation(order,await this.lifecycleHistory(id)))
         throw new DomainError('locked','此訂單不可恢復或移除。');
       await assertOrderEvidence(this.db,order);
       const now = this.now(), restore = action === 'restore';
@@ -1107,6 +1116,7 @@ export class OrderStore {
   private async createOrderCore(requestId: string, input: OrderWriteInput, options: CreateOptions, currencyInput?: CurrencyOrderInput): Promise<string> {
     input = copyOrderWriteInput(input);
     const {paymentLinkConfirmationToken:token,expectedDraftEditSeq,customerId}=options;
+    const credit=options.credit && {...options.credit};
     return this.enqueue(async () => {
       const grant = await this.entitlements.refresh();
       let usedLinkToken = false;
@@ -1116,6 +1126,15 @@ export class OrderStore {
         if (existing) {
           if (!currencyInput) assertHkdRecord(existing);
           else if (currencyInput.currency!==currencyContext(existing).currency || currencyInput.minorUnitDigits!==currencyContext(existing).minorUnitDigits) throw currencyError();
+          // Retry the same request idempotently, but never report a different
+          // payment allocation as saved or apply credit to a historical order.
+          const debit=await readCredit(this.db,existing);
+          if(credit || debit) {
+            if(!credit || !debit || credit.customerId!==debit.customer_id ||
+              (customerId!==undefined && customerId!==debit.customer_id) ||
+              credit.currency!==debit.currency || credit.amount!==-debit.delta ||
+              credit.revision!==debit.position-1) throw creditError();
+          }
           return existing.id;
         }
         const active = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?', [requestId, state.active_shop_id]);
@@ -1128,6 +1147,13 @@ export class OrderStore {
         if (!currencyInput) assertHkdRecord({currency:draft.currency,minor_unit_digits:draft.minorUnitDigits});
         else if(currencyInput.currency!==draft.currency || currencyInput.minorUnitDigits!==draft.minorUnitDigits) throw currencyError();
         const values = currencyInput ? evaluateCurrencyOrder({...currencyInput,input}) : evaluate({ ...input, payment: undefined });
+        if(credit) {
+          if('order_id' in credit || !currencyInput || !linkedId || credit.customerId!==linkedId || credit.currency!==draft.currency ||
+             !Number.isSafeInteger(credit.amount)||credit.amount<=0||credit.amount>values.total ||
+             (await this.ownedCustomer(linkedId,state.active_shop_id)).revision!==credit.customerRevision) throw creditError();
+          if(credit.amount===values.total) input={...input,payment:null};
+          else if(input.payment?.kind==='payment_link' && !token) throw new DomainError('payment_link_data','抵扣後請先核對餘款的付款連結。');
+        }
         assertPaymentCurrency(input.payment?.kind,draft.currency);
         const now = this.now();
         const quota = await monthlyQuota(this.db, now);
@@ -1147,7 +1173,7 @@ export class OrderStore {
         if (await hasManagement(this.db) && (await settings(this.db,shop.id)).enabled)
           await initializeItems(this.db,orderId,shop.id,now);
         if (input.payment?.kind === 'payment_link') {
-          await this.saveLinkPayment(await this.ownedOrder(orderId), input.payment, null, { requestId }, token);
+          await this.saveLinkPayment({...await this.ownedOrder(orderId),prepaid_minor:credit?.amount}, input.payment, null, { requestId }, token);
           usedLinkToken = !!token;
         }
         else {
@@ -1157,6 +1183,11 @@ export class OrderStore {
         await this.db.run('INSERT INTO creation_ledger(event_id,order_id,allocated_number,created_at) VALUES(?,?,?,?)', [this.newId(), orderId, ordinal, now]);
         await this.db.run('INSERT INTO quota_events(request_id,order_id,period,recorded_at) VALUES(?,?,?,?)', [requestId, orderId, quota.period, now]);
         await this.db.run("INSERT INTO status_history(id,order_id,shop_id,axis,from_value,to_value,reason,recorded_at) VALUES(?,?,?,'order','draft','active','明確儲存建立訂單',?)", [this.newId(), orderId, shop.id, now]);
+        if(credit) {
+          const order=await this.ownedOrder(orderId);
+          await postCredit(this.db,order,credit,this.newId(),now);
+          if(credit.amount===values.total) await this.applyStatus({...order,prepaid_minor:credit.amount},'mark_paid','預付款抵扣');
+        }
         await this.db.run('UPDATE app_state SET created_count=created_count+1,order_number_seq=? WHERE id=1', [ordinal]);
         await this.db.run('UPDATE drafts SET is_active=0 WHERE id=1 AND request_id=?', [requestId]);
         this.entitlements.assertCurrent(grant);
@@ -1170,7 +1201,8 @@ export class OrderStore {
     const state = await this.state();
     const order = await this.db.first<Order>(`SELECT * FROM orders WHERE id=? AND shop_id=? AND ${visibleOrder('orders.id')}`, [id, state.active_shop_id]);
     if (!order) throw new DomainError('missing', '找不到此訂單，未變更任何資料。');
-    return order;
+    const debit=await readCredit(this.db,order);
+    return debit ? {...order,prepaid_minor:-debit.delta} : order;
   }
   private async orderFinancialState(order: Order) {
     const history = await this.db.all<History>("SELECT * FROM status_history WHERE order_id=? AND shop_id=? AND axis='payment' ORDER BY rowid", [order.id, order.shop_id]);
@@ -1244,17 +1276,29 @@ export class OrderStore {
         if(!multi) assertHkdRecord(order); else currencyContext(order);
         if (order.revision !== revision) throw new DomainError('conflict', '訂單已更新，請重新核對狀態。');
         if (await this.orderFinancialState(order) === 'inconsistent') throw new DomainError('locked', financialProtectionMessage);
-        const event = transition(order, action, reason, this.now()); const n = event.next;
-        await this.db.run(`UPDATE orders SET order_status=?,payment_status=?,fulfillment_status=?,financial_locked_at=?,paid_at=?,refunded_at=?,refunded_amount_cents=?,fulfilled_at=?,cancelled_at=?,updated_at=?,revision=? WHERE id=?`,
-          [n.order_status, n.payment_status, n.fulfillment_status, n.financial_locked_at, n.paid_at, n.refunded_at, n.refunded_amount_cents, n.fulfilled_at, n.cancelled_at, n.updated_at, n.revision, id]);
-        await this.db.run('INSERT INTO status_history(id,order_id,shop_id,axis,from_value,to_value,reason,recorded_at) VALUES(?,?,?,?,?,?,?,?)',
-          [this.newId(), id, order.shop_id, event.axis, event.from, event.to, reason.trim(), n.updated_at]);
-        if (event.axis === 'payment') {
-          const version = (await this.db.first<{ user_version: number }>('PRAGMA user_version'))!.user_version;
-          if (version >= FINANCIAL_LOCK_MIGRATION.version) await recordFinancialEvidence(this.db, { ...n });
+        if(order.prepaid_minor) {
+          await assertOrderEvidence(this.db,order);
+          const debit=await readCredit(this.db,order);
+          if(!debit) throw creditError();
+          if(action==='refund'||(action==='cancel'&&order.payment_status==='unpaid')) {
+            await postCredit(this.db,order,debit,this.newId(),this.now());
+          } else await readAccounts(this.db,order.shop_id,debit.customer_id);
         }
+        await this.applyStatus(order,action,reason);
       });
       this.emit();
     });
+  }
+  private async applyStatus(order:Order,action:Action,reason:string) {
+    const id=order.id;
+    const event = transition(order, action, reason, this.now()); const n = event.next;
+    await this.db.run(`UPDATE orders SET order_status=?,payment_status=?,fulfillment_status=?,financial_locked_at=?,paid_at=?,refunded_at=?,refunded_amount_cents=?,fulfilled_at=?,cancelled_at=?,updated_at=?,revision=? WHERE id=?`,
+      [n.order_status, n.payment_status, n.fulfillment_status, n.financial_locked_at, n.paid_at, n.refunded_at, n.refunded_amount_cents, n.fulfilled_at, n.cancelled_at, n.updated_at, n.revision, id]);
+    await this.db.run('INSERT INTO status_history(id,order_id,shop_id,axis,from_value,to_value,reason,recorded_at) VALUES(?,?,?,?,?,?,?,?)',
+      [this.newId(), id, order.shop_id, event.axis, event.from, event.to, reason.trim(), n.updated_at]);
+    if (event.axis === 'payment') {
+      const version = (await this.db.first<{ user_version: number }>('PRAGMA user_version'))!.user_version;
+      if (version >= FINANCIAL_LOCK_MIGRATION.version) await recordFinancialEvidence(this.db, { ...n });
+    }
   }
 }

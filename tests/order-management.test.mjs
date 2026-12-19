@@ -28,7 +28,7 @@ test('v15 paid orders upgrade without backfill or changes to item IDs and eviden
   const before=await readBackupData(f.adapter);
   await s.initialize();
   await s.initialize();
-  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,19);
+  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,20);
   assert.deepEqual(await readBackupData(f.adapter),before);
   assert.equal((await s.getShopArrivalSettings()).enabled,false);
   await enable(s);

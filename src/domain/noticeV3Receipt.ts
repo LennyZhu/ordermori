@@ -38,7 +38,7 @@ export function noticeV3ReceiptChunk(source: string): Uint8Array {
 }
 
 type ReceiptFile = Pick<NoticeFileRecord, 'orderId' | 'shopId' | 'orderRevision' | 'preferencesRevision' | 'template' | 'locale' | 'branding' | 'dataHash'>;
-type ReceiptOrder = Pick<Order, 'id' | 'shop_id' | 'creation_request_id' | 'order_number' | 'created_at' | 'revision' | 'currency' | 'minor_unit_digits'>;
+type ReceiptOrder = Pick<Order, 'id' | 'shop_id' | 'creation_request_id' | 'order_number' | 'created_at' | 'revision' | 'currency' | 'minor_unit_digits' | 'prepaid_minor'>;
 type ReceiptLink = Omit<PaymentLinkSnapshotV2, 'paymentUrl'> & { displayHost: string };
 type ReceiptSource = Omit<NoticeDocumentV3, 'payment'> & { payment: Exclude<NoticeDocumentV3['payment'], PaymentLinkSnapshotV2> | ReceiptLink };
 export interface NoticeV3ReceiptRef { file: ReceiptFile; order: ReceiptOrder; preferencesRevision: number }
@@ -88,7 +88,7 @@ export async function verifyNoticeV3Receipt(read: Read, size: number, ref: Notic
 function validateSource(source: string, { file, order, preferencesRevision }: NoticeV3ReceiptRef) {
   const d = JSON.parse(source) as ReceiptSource;
   const { currency, minorUnitDigits } = currencyContext(order);
-  if (!keys(d, 'version orderId shopId requestId orderRevision preferencesRevision currency minorUnitDigits template locale number createdAt shopName shopDescription buyer items subtotalCents discountCents shippingCents totalCents shipping shippingText customerNote payment qr branding') ||
+  if (!keys(d, 'version orderId shopId requestId orderRevision preferencesRevision currency minorUnitDigits template locale number createdAt shopName shopDescription buyer items subtotalCents discountCents shippingCents totalCents shipping shippingText customerNote payment qr branding'+(order.prepaid_minor?' prepaidCents':'')) || d.prepaidCents!==order.prepaid_minor ||
     source !== JSON.stringify(d) || d.version !== 3 || currency === 'HKD' || d.currency !== currency || d.minorUnitDigits !== minorUnitDigits ||
     !identity(d.orderId) || !identity(d.shopId) || !identity(d.requestId) || d.orderId !== order.id || d.orderId !== file.orderId ||
     d.shopId !== order.shop_id || d.shopId !== file.shopId || d.requestId !== order.creation_request_id ||
@@ -116,11 +116,11 @@ function validateSource(source: string, { file, order, preferencesRevision }: No
       p.version !== 2 || typeof displayHost !== 'string' || !confirmation ||
       !keys(confirmation, 'version requestId totalMinor currency minorUnitDigits sourceHash') ||
       confirmation.version !== 1 || confirmation.requestId !== d.requestId || confirmation.currency !== d.currency ||
-      confirmation.minorUnitDigits !== d.minorUnitDigits || confirmation.totalMinor !== d.totalCents || !hash(confirmation.sourceHash)) reject();
+      confirmation.minorUnitDigits !== d.minorUnitDigits || confirmation.totalMinor !== d.totalCents-(d.prepaidCents??0) || !hash(confirmation.sourceHash)) reject();
     // Validate the public host and shared identity/name syntax. Only the
     // original Store gate can verify the URL preimage when the notice is made.
     const hostOnly = `https://${displayHost}`;
     if (validateCurrentPaymentUrl(hostOnly).displayHost !== displayHost) reject();
-    paymentLinkBindingSource({ ...p, paymentUrl: hostOnly, requestId: d.requestId, totalMinor: d.totalCents, currency: 'HKD', minorUnitDigits: 2 });
+    paymentLinkBindingSource({ ...p, paymentUrl: hostOnly, requestId: d.requestId, totalMinor: d.totalCents-(d.prepaidCents??0), currency: 'HKD', minorUnitDigits: 2 });
   } else reject();
 }

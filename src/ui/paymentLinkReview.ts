@@ -11,7 +11,7 @@ export interface ReviewDetails {
 }
 interface ReviewPort {
   preparePaymentLinkReview(target: LinkReviewTarget, input: OrderWriteInput): Promise<ReviewDetails>;
-  prepareCurrencyPaymentLinkReview?(target:LinkReviewTarget,input:CurrencyOrderInput):Promise<ReviewDetails>;
+  prepareCurrencyPaymentLinkReview?(target:LinkReviewTarget,input:CurrencyOrderInput,prepaid?:number):Promise<ReviewDetails>;
   confirmPaymentLinkReview(id: string): Promise<{ confirmationToken: string }>;
   cancelPaymentLinkReview(id: string): Promise<void>;
 }
@@ -42,7 +42,7 @@ export class PaymentLinkReviewController {
   tick() {
     if (this.state.details && this.now() >= this.state.details.expiresAtMs) this.invalidate('expired');
   }
-  async prepare(target: LinkReviewTarget, input: OrderWriteInput, currency?:CurrencyCode) {
+  async prepare(target: LinkReviewTarget, input: OrderWriteInput, currency?:CurrencyCode, prepaid=0) {
     if (['preparing','confirming'].includes(this.state.phase)) return;
     this.invalidate('idle');
     const epoch = this.epoch; this.key = paymentLinkEditorKey(input,currency);
@@ -50,7 +50,7 @@ export class PaymentLinkReviewController {
     try {
       const captured=copyOrderWriteInput(input);
       const details = currency && this.port.prepareCurrencyPaymentLinkReview
-        ? await this.port.prepareCurrencyPaymentLinkReview(target,currencyOrderInput(captured,currency))
+        ? await this.port.prepareCurrencyPaymentLinkReview(target,currencyOrderInput(captured,currency),prepaid)
         : await this.port.preparePaymentLinkReview(target,captured);
       if(details.currency!==(currency??'HKD')) {this.revoke(details.reviewId);throw new Error('Review currency mismatch');}
       if (epoch !== this.epoch) { this.revoke(details.reviewId); return; }

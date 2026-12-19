@@ -67,7 +67,7 @@ export async function persistNoticePng(store: OrderStore, document: NoticeDocume
       try {
         await verifyNoticeV3Receipt(async (offset, length) => { handle.offset = offset; return handle.readBytes(length); }, saved.bytes, {
           file: record, preferencesRevision: document.preferencesRevision,
-          order: { id: document.orderId, shop_id: document.shopId, order_number: document.number, creation_request_id: document.requestId,
+          order: { prepaid_minor:document.prepaidCents, id: document.orderId, shop_id: document.shopId, order_number: document.number, creation_request_id: document.requestId,
             created_at: document.createdAt, revision: document.orderRevision, currency: document.currency, minor_unit_digits: document.minorUnitDigits },
         }, value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value));
       } finally { handle.close(); }

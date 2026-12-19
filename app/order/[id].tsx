@@ -28,6 +28,15 @@ function actionTitle(action: DetailAction, order: Order) {
 function actionDescription(action: DetailAction, order: CurrencyOrder) {
   if (action === 'restore') return tr`恢復 ${order.order_number} 後可繼續編輯及跟進。原有紀錄會保留，不會再次扣減額度。`;
   if (action === 'remove') return tr`移除 ${order.order_number} 後，訂單會從列表及搜尋中隱藏，無法在 App 內直接復原。資料仍保留在本機及完整備份中，已用額度不會退還。`;
+  if(order.prepaid_minor) {
+    const credit=orderMoney(order.prepaid_minor,order.currency,true);
+    const external=orderMoney(order.total_cents-order.prepaid_minor,order.currency,true);
+    if(action==='mark_paid') return tr`請確認已在 App 外收到餘款 ${external}。預付款已抵扣，不會重複扣減。`;
+    if(action==='cancel' && order.payment_status==='unpaid') return tr`取消後將返還 ${credit} 至客戶預付款結餘。此訂單不能恢復或移除。`;
+    if(action==='refund') return order.total_cents===order.prepaid_minor?
+      tr`整單退款將返還 ${credit} 至客戶預付款結餘，無須另行退款。`:
+      tr`請先在 App 外退回 ${external}。登記整單退款後，另有 ${credit} 返還至客戶預付款結餘。`;
+  }
   if (action === 'mark_paid') return tr`請先在收款渠道核對已收到整單 ${orderMoney(order.total_cents,order.currency)}。OrderMori 不會自動核實到帳。確認後金額及對外資料永久鎖定，糾正誤標也不解鎖。`;
   if (action === 'correct_payment') return tr("僅適用於誤標，請填寫原因。不能用此操作代替真實退款；改回未付款後，金額仍永久鎖定。");
   if (action === 'fulfill') return order.shipping_method === 'pickup' ? tr("請確認已實際完成面交。登記後不能反向改回待履約。") : tr("請確認已實際寄出商品。這不代表物流已簽收，登記後不能反向改回待履約。");
@@ -88,7 +97,7 @@ export default function OrderDetailScreen() {
             <Text accessibilityRole="header" style={d.buyer}>{order.buyer_identifier}</Text>
             <Text style={e.caption}>{order.shop_name_snapshot || tr("建立時未填寫店舖名稱")}</Text>
           </View>
-          <View style={{ gap: 2, maxWidth: '100%' }}><Text style={e.caption}>{tr`應付總額`}</Text><Text style={[e.numeric, d.summaryAmount]}>{orderMoney(order.total_cents,order.currency)}</Text></View>
+          <View style={{ gap: 2, maxWidth: '100%' }}><Text style={e.caption}>{order.prepaid_minor?tr('訂單總額'):tr`應付總額`}</Text><Text style={[e.numeric, d.summaryAmount]}>{orderMoney(order.total_cents,order.currency)}</Text></View>
         </View>
         <OrderStates order={order} />
         {(inconsistent || order.financial_locked_at) && <View style={[e.row, { alignItems: 'flex-start' }]}>
@@ -120,7 +129,13 @@ export default function OrderDetailScreen() {
           <AmountRow label={tr("商品小計")} value={orderMoney(order.subtotal_cents,order.currency)} />
           <AmountRow label={tr("固定折扣")} value={`−${orderMoney(order.discount_cents,order.currency)}`} />
           <AmountRow label={tr("商家運費")} value={orderMoney(order.shipping_cents,order.currency)} />
-          <View style={[e.divider, { marginVertical: 4 }]} /><AmountRow label={tr("應付總額")} value={orderMoney(order.total_cents,order.currency)} total />
+          <View style={[e.divider, { marginVertical: 4 }]} /><AmountRow label={order.prepaid_minor?tr('訂單總額'):tr("應付總額")} value={orderMoney(order.total_cents,order.currency)} total />
+          {!!order.prepaid_minor && <>
+            <AmountRow label={order.order_status==='cancelled'||order.payment_status==='refunded'?tr('訂單返還預付款'):tr('預付款抵扣')} value={orderMoney(order.prepaid_minor,order.currency)} />
+            {order.payment_status==='refunded'||order.order_status==='active' ?
+              <AmountRow label={order.payment_status==='refunded'?tr('外部退款'):order.payment_status==='paid'?tr('外部收款'):tr('尚需支付')}
+                value={orderMoney(order.total_cents-order.prepaid_minor,order.currency)} total />:null}
+          </>}
         </View>
         <View style={e.divider} />
         <View style={e.inset}><AmountRow label={tr("配送方式")} value={tr(shippingText[order.shipping_method])} />
@@ -129,9 +144,11 @@ export default function OrderDetailScreen() {
           {!!order.note && <><View style={e.divider} /><Text style={e.fieldLabel}>{tr`訂單備註`}</Text><Text style={e.body}>{order.note}</Text></>}
         </View>
       </View>
+      {order.prepaid_minor===order.total_cents ? (order.payment_status==='paid'?<Text style={e.body}>{tr('預付款全額結清')}</Text>:null) : <>
       <OrderPaymentSection currency={order.currency} value={data.payment} readOnly />
       {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={canEdit} createNotice /> :
         <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
+      </>}
       <InternalNote key={id} id={id} canEdit={management.canEditNote} />
       {management.canManageCancelled && !error && <View style={{gap:10}}>
         <ActionButton title={tr('恢復訂單')} secondary onPress={()=>openAction('restore')} />
@@ -156,7 +173,7 @@ export default function OrderDetailScreen() {
           <View style={d.timelineRail}><View style={d.timelineDot} />{index < data.history.length - 1 && <View style={d.timelineLine} />}</View>
           <View style={{ flex: 1, gap: 3, paddingBottom: index < data.history.length - 1 ? 4 : 0 }}>
             <Text style={e.fieldLabel}>{event.axis === 'order' ? tr("訂單") : event.axis === 'payment' ? tr("付款") : tr("履約")}：{tr(statusText[event.from_value] ?? event.from_value)} → {tr(statusText[event.to_value] ?? event.to_value)}</Text>
-            <Text style={e.caption}>{dateText(event.recorded_at)}</Text>{!!event.reason && <Text style={e.body}>{event.axis === 'order' && event.from_value === 'draft' && event.to_value === 'active' && event.reason === '明確儲存建立訂單' ? tr(event.reason) : event.reason}</Text>}
+            <Text style={e.caption}>{dateText(event.recorded_at)}</Text>{!!event.reason && <Text style={e.body}>{event.axis === 'order' && event.from_value === 'draft' && event.to_value === 'active' && event.reason === '明確儲存建立訂單' ? tr(event.reason) : order.prepaid_minor===order.total_cents && event.axis==='payment' && event.to_value==='paid' ? tr('預付款抵扣') : event.reason}</Text>}
           </View>
         </View>)}
       </View>

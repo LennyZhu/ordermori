@@ -25,7 +25,7 @@ export async function validateBackupPaymentLinks(data: BackupData, sha256: Payme
       const order = data.orders.find(order => order.id === row.order_id && order.shop_id === row.shop_id);
       if (!order || row.qr_asset_id !== null) throw Error();
       const snapshot = await validateCurrencyPaymentLinkSnapshot(JSON.parse(String(row.payload)), { shopId: String(order.shop_id),
-        requestId: String(order.creation_request_id), totalMinor: Number(order.total_cents), ...currencyContext(order) }, sha256);
+        requestId: String(order.creation_request_id), totalMinor: Number(order.total_cents)+Number(data.order_credit_events.find(e=>e.order_id===order.id && e.kind==='apply')?.delta??0), ...currencyContext(order) }, sha256);
       const method = methods.get(snapshot.shopId);
       if (!method || snapshot.methodId !== method.methodId || snapshot.revision > method.revision ||
         (snapshot.revision === method.revision && (snapshot.serviceName !== method.serviceName || snapshot.accountName !== method.accountName))) throw Error();

@@ -25,6 +25,8 @@ function label(kind:Entry['kind']) {
   return kind==='deposit'?tr('登記收到預付款'):kind==='refund'?tr('登記退回預付款'):tr('沖正交易');
 }
 function entryLabel(entry:Entry) {
+  if (entry.kind==='apply') return tr('預付款抵扣');
+  if (entry.kind==='return') return tr('訂單返還預付款');
   if (entry.kind==='reversal') return tr('沖正');
   return entry.kind==='deposit'?tr('收到預付款'):tr('退回預付款');
 }
@@ -82,7 +84,7 @@ function PostingSheet({sheet,close,reverse}:{sheet:Sheet;close:()=>void;reverse:
         <Text style={e.fieldLabel}>{customer.name}</Text>
         {entry && <EntryInfo entry={entry}/>}
         {original && <><Text style={e.fieldLabel}>{tr('原交易')}</Text><EntryInfo entry={original}/></>}
-        {entry && !original && <Text style={e.caption}>{tr`尚可沖正 ${orderMoney(maximum,code,true)}`}</Text>}
+        {entry && !original && entry.kind!=='apply' && <Text style={e.caption}>{tr`尚可沖正 ${orderMoney(maximum,code,true)}`}</Text>}
         {kind==='detail' ? <>
           {left>0 && <ActionButton disabled={!maximum} secondary title={tr('沖正交易')} onPress={()=>{setAmount(moneyInputText(moneyFromMinor(code,maximum)));reverse(entry);}}/>}
         </> : <>

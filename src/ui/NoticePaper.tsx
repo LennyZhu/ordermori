@@ -73,7 +73,7 @@ export const NoticePaper = memo(function NoticePaper({ document: d, width, obser
         <Copy id={`item-${n}-quantity`} size={11.5} style={[quantity, { lineHeight: gap(19) }]} /><Copy id={`item-${n}-unit`} size={wideAmounts ? 9 : 10.5} style={[unit, { lineHeight: gap(19) }]} /><Copy id={`item-${n}-line`} size={wideAmounts ? 9 : 11} style={[amount, { lineHeight: gap(19) }]} />
       </View><View style={rule} />
     </View>)}
-    <View style={{ gap: gap(4), paddingVertical: gap(11) }}>{moneyRow('subtotalLabel', 'subtotal')}{b.discount && moneyRow('discountLabel', 'discount')}{b.delivery && moneyRow('deliveryLabel', 'delivery')}</View>
+    <View style={{ gap: gap(4), paddingVertical: gap(11) }}>{moneyRow('subtotalLabel', 'subtotal')}{b.discount && moneyRow('discountLabel', 'discount')}{b.delivery && moneyRow('deliveryLabel', 'delivery')}{b.credit && moneyRow('grossLabel','gross')}{b.credit && moneyRow('creditLabel','credit')}</View>
     <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap', gap: gap(8), paddingVertical: gap(11), paddingHorizontal: soft ? gap(11) : 0, backgroundColor: soft ? '#EFE3D4' : paper, borderRadius: soft ? gap(8) : 0 }}>
       <Copy id="totalLabel" size={14} style={{ fontWeight: '600' }} /><Copy id="total" size={d.version === 3 && b.total.length > 16 ? 20 : 28} style={{ fontWeight: soft ? '500' : '600', fontVariant: ['tabular-nums'], textAlign: 'right', ...(d.version === 3 ? { maxWidth: '100%' } : {}) }} />
     </View>

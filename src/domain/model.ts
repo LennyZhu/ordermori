@@ -17,6 +17,7 @@ export interface OrderInput {
 export interface Shop { id: string; name: string; description: string; updated_at: string }
 export interface Draft { requestId: string; shopId: string; editSeq: number; input: OrderInput }
 export interface Order {
+  prepaid_minor?: number;
   currency?: import('./staged/currency.ts').CurrencyCode; minor_unit_digits?: 0 | 2;
   id: string; shop_id: string; order_number: string; creation_request_id: string;
   buyer_identifier: string; shop_name_snapshot: string; shop_description_snapshot: string;
@@ -132,6 +133,9 @@ export function financialState(
 }
 
 export function editable(order: Order, protection?: FinancialState) {
+  return !order.prepaid_minor && canSetNoticePreferences(order,protection);
+}
+export function canSetNoticePreferences(order:Order,protection?:FinancialState) {
   return order.order_status === 'active' && order.payment_status === 'unpaid'
     && order.fulfillment_status === 'pending' && !order.financial_locked_at && !order.paid_at && !order.fulfilled_at && !order.refunded_at
     && (protection === undefined || protection === 'never_paid');
@@ -142,7 +146,7 @@ export function availableActions(order: Order): Action[] {
   if (order.payment_status === 'unpaid' && order.fulfillment_status === 'pending') actions.push('mark_paid', 'cancel');
   if (order.payment_status === 'paid') {
     if (order.fulfillment_status === 'pending') {
-      if (!order.refunded_at && !order.fulfilled_at) actions.push('correct_payment');
+      if (order.prepaid_minor!==order.total_cents && !order.refunded_at && !order.fulfilled_at) actions.push('correct_payment');
       actions.push('fulfill');
     }
     actions.push('refund');

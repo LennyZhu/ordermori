@@ -1,3 +1,5 @@
+import { inspectMoneyInput, moneyFromMinor, moneyInputText } from '../domain/staged/money';
+import type { Account } from '../data/prepayments';
 import { CustomerPicker } from './Customers';
 import type { Customer } from '../data/customers';
 import { trackedEdits } from './arrivalPresentation';
@@ -142,7 +144,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       } else {
         const draft = await store.openCurrencyDraft();
         if (active) {
-          customer.current=draft.customer??null;
+          setBalance(null);setCreditText('');customer.current=draft.customer??null;
           request.current = draft.requestId; sequence.current = draft.editSeq; writtenSeq.current=draft.editSeq;
           actualCurrency.current=draft.currency;setCurrency(draft.currency);setUsesDefault(draft.usesDefault);
           storedPayment.current = null;
@@ -180,6 +182,29 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
     const frameChanged = Platform.OS === 'ios' ? Keyboard.addListener('keyboardDidChangeFrame', () => ensureFocusedInputVisible()) : null;
     return () => { show.remove(); hide.remove(); shown.remove(); frameChanged?.remove(); };
   }, [ensureFocusedInputVisible]);
+  const linked=isNew?customer.current:null;
+  const [balance,setBalance]=useState<Account|null>(null);
+  const [creditText,setCreditText]=useState('');
+  const [refreshBalance,reloadBalance]=useState(0);
+  useEffect(()=>{
+    let live=true;
+    if(linked) void store.getPrepayments(linked.id).then(result=>{
+      if(!live) return;
+      if(result.customer.revision!==linked.revision) {
+        setError('請重新核對客戶、可用結餘及抵扣金額。');
+        return;
+      }
+      setBalance(result.accounts.find(a=>a.currency===currency)??null);
+    }).catch(cause=>{if(live)setError(errorMessage(cause));});
+    return ()=>{live=false;};
+  },[linked,currency,store,refreshBalance]);
+  function changeCredit(text:string) {
+    if(saving.current||preparing.current||closed.current) return;
+    reviewAttempt.current++;
+    review.invalidate();
+    setCreditText(text);
+    setError('');
+  }
   function change(value: OrderWriteInput, field?: string) {
     if (actualCurrency.current!==currency || saving.current || closed.current) return;
     reviewAttempt.current++; review.invalidate();
@@ -231,7 +256,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         if(!alive.current) return;
         reviewAttempt.current++;review.invalidate('idle');
         sequence.current=changed.editSeq;writtenSeq.current=changed.editSeq;
-        actualCurrency.current=changed.currency;setCurrency(changed.currency);setUsesDefault(false);
+        setBalance(null);setCreditText('');actualCurrency.current=changed.currency;setCurrency(changed.currency);setUsesDefault(false);
         current.current=editorFromDraft(changed.input);setForm(current.current);
         setCurrencyOpen(false);setPendingCurrency(null);setFields({});setDraftError('');setDraftStatus('草稿已儲存在此 iPhone');
       } catch(cause) {
@@ -263,7 +288,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
     try {
       if (!await persist(value, sequence.current)) return;
       if (!alive.current || closed.current || attempt !== reviewAttempt.current || current.current !== value) return;
-      await review.prepare(orderId ? { orderId, revision: revision.current } : { requestId: request.current }, value,actualCurrency.current);
+      await review.prepare(orderId ? { orderId, revision: revision.current } : { requestId: request.current }, value,actualCurrency.current,prepaid);
     } finally { preparing.current = false; if (alive.current) setPreparingReview(false); }
   }
   function removeItem(item: FormItem) {
@@ -278,11 +303,16 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       {text:tr('取消'),style:'cancel'},{text:tr('移除商品'),style:'destructive',onPress:remove},
     ]);
   }
-  async function save(allowExpiredPending = false, resetConfirmed = false) {
+  async function save(allowExpiredPending = false, resetConfirmed = false, creditConfirmed=false) {
     if (!current.current || saving.current || preparing.current || review.getSnapshot().phase === 'preparing' || review.getSnapshot().phase === 'confirming') return;
-    const value = current.current;
+    if(invalidCredit) {setError('請重新核對客戶、可用結餘及抵扣金額。');return;}
+    const value = full?{...current.current,payment:null}:current.current;
     const code=actualCurrency.current;
     const options = review.commitOptions(value,code);
+    if(prepaid && !full && value.payment?.kind==='payment_link' && !options.paymentLinkConfirmationToken) {
+      setError('抵扣後請先核對餘款的付款連結。');
+      return;
+    }
     if (review.getSnapshot().phase === 'expired' && !allowExpiredPending) {
       Alert.alert(tr('本次核對已失效'), tr('請重新核對，或明確儲存為尚未確認的普通訂單。'), [
         { text: tr('取消'), style: 'cancel' }, { text: tr('核對付款資料'), onPress: () => { void prepareReview(); } },
@@ -296,6 +326,18 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         setFields(issues); const first = Object.keys(issues)[0]; if (first) focusError(first);
       }
       setError(errorMessage(cause)); return;
+    }
+    const credit=prepaid && linked && account ? {customerId:linked.id,customerRevision:linked.revision,currency,
+      amount:prepaid,revision:account.revision}:undefined;
+    if(credit && !creditConfirmed) {
+      const snapshot=current.current,attempt=reviewAttempt.current;
+      Keyboard.dismiss();
+      Alert.alert(tr('確認抵扣並儲存？'),[linked!.name,tr('預付款抵扣')+' '+orderMoney(prepaid,currency,true),
+        tr('尚需支付')+' '+orderMoney(total!-prepaid,currency,true),tr('儲存後不能修改商品、金額或關聯客戶。')].join('\n'),[
+        {text:tr('取消'),style:'cancel'},
+        {text:tr('儲存訂單'),onPress:()=>{if(alive.current && !closed.current && current.current===snapshot && attempt===reviewAttempt.current) void save(allowExpiredPending,false,true);}},
+      ]);
+      return;
     }
     const source = orderId ? tracking.current : null;
     const arrivalConfirmation = source && trackedEdits(source.items,source.snapshot.items,source.snapshot.settings.revision,value.items);
@@ -321,11 +363,11 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
       if(options.paymentLinkConfirmationToken && review.commitOptions(value,code).paymentLinkConfirmationToken!==options.paymentLinkConfirmationToken) {
         throw new DomainError('payment_link_data','付款連結資料或確認會話無效，請重新核對。');
       }
-      const id = orderId ?? await store.createCurrencyOrder(request.current,currencyOrderInput(value,code),{...options,customerId:customer.current?.id??null,expectedDraftEditSeq:writtenSeq.current});
+      const id = orderId ?? await store.createCurrencyOrder(request.current,currencyOrderInput(value,code),{...options,credit,customerId:customer.current?.id??null,expectedDraftEditSeq:writtenSeq.current});
       if (orderId) await store.updateCurrencyOrder(orderId,revision.current,currencyOrderInput(value,code),{...options,arrivalConfirmation:arrivalConfirmation ?? undefined});
       if(alive.current) router.replace({ pathname: '/order/[id]', params: { id } });
     } catch (cause) {
-      closed.current = false; review.invalidate('error'); if(alive.current){setError(errorMessage(cause));void persist(value, sequence.current);}
+      closed.current = false; review.invalidate('error'); if(alive.current){setError(errorMessage(cause));void persist(current.current??value, sequence.current);}
     } finally { saving.current = false; if (alive.current) setBusy(false); }
   }
   function discard() {
@@ -347,6 +389,12 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   let totals:ReturnType<typeof evaluateEditor>|null=null;
   try { totals=evaluateEditor(form,false,currency); } catch { /* Incomplete or invalid input is shown as a pending total. */ }
   const total=totals?.total??null;
+  const account=linked && balance?.customer_id===linked.id && balance.currency===currency?balance:null;
+  const parsed=inspectMoneyInput(creditText,currency);
+  const maximum=Math.min(account?.balance??0,total??0);
+  const invalidCredit=parsed.state!=='empty' && (parsed.state!=='valid'||parsed.money.minor>maximum);
+  const prepaid=!invalidCredit && parsed.state==='valid'?parsed.money.minor:0;
+  const full=prepaid>0 && prepaid===total;
   const link = form.payment?.kind === 'payment_link' ? form.payment : null;
   let linkHost = '', linkError = '';
   try { if (link?.paymentUrl) { linkHost = validatePaymentUrl(link.paymentUrl).displayHost; validateCurrentPaymentUrl(link.paymentUrl); } } catch (cause) { linkError = errorMessage(cause); }
@@ -387,7 +435,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         {isNew && customer.current && <View style={e.row}>
           <Text style={[e.caption,{flex:1}]}>{tr`已關聯：${customer.current.name}`}</Text>
           <TextAction title={tr('解除關聯')} disabled={busy || preparingReview} onPress={()=>{
-            customer.current=null; change({...form},'buyer');
+            setBalance(null);setCreditText('');customer.current=null; change({...form},'buyer');
           }}/>
         </View>}
         <CompactField ref={(ref) => { inputs.current.buyer = ref; }} accessibilityLabel={tr("買家標識（必填）")}
@@ -472,6 +520,26 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         </View>
       </View>
       <View style={f.section} onLayout={event => { sectionPositions.current.payment = event.nativeEvent.layout.y; }}>
+        {linked && <>
+          <SectionHeading title={tr('預付款抵扣')} right={<TextAction title={tr('重新讀取結餘')} disabled={busy||preparingReview} onPress={()=>{changeCredit('');setBalance(null);reloadBalance(n=>n+1);}}/>}/>
+          {account && <>
+            <View style={e.rowWrap}>
+              <Text style={[e.body,{flex:1}]}>{tr`可用結餘 ${orderMoney(account.balance,currency,true)}`}</Text>
+              <TextAction title={tr('使用上限')} disabled={busy||preparingReview||!maximum}
+                onPress={()=>changeCredit(moneyInputText(moneyFromMinor(currency,maximum)))}/>
+            </View>
+            <CompactField ref={ref=>{inputs.current.credit=ref;}} label={tr('抵扣金額（選填）')} keyboardType={amountKeyboard}
+              editable={!busy && !preparingReview} value={creditText} onChangeText={changeCredit}
+              onFocus={()=>revealInput('credit')} onBlur={()=>releaseInput('credit')}
+              error={invalidCredit?tr('請重新核對客戶、可用結餘及抵扣金額。'):undefined}/>
+            {prepaid>0 && <>
+              <Text style={e.caption}>{tr('抵扣後結餘')} {orderMoney(account.balance-prepaid,currency,true)}</Text>
+              <Text style={e.numeric}>{tr('尚需支付')} {orderMoney(total!-prepaid,currency,true)}</Text>
+            </>}
+            <Text style={e.caption}>{tr('正式儲存訂單才扣減結餘。草稿不保留抵扣金額。')}</Text>
+          </>}
+        </>}
+        {full?<Text style={e.body}>{tr('預付款全額結清')}</Text>:<>
         <OrderPaymentSection currency={currency} value={form.payment} disabled={busy} onChange={(payment) => change({ ...form, payment, paymentChosen: true }, 'payment')} />
         {link && <>
           {!!link.accountName && <Text style={e.body}>{link.accountName}</Text>}
@@ -482,8 +550,9 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
           {!!linkHost && <><Text style={e.caption}>{tr('付款網域')}</Text><Text style={e.body}>{linkHost}</Text></>}
           <Text accessibilityLiveRegion="polite" style={[e.caption, linkConfirmed && !linkError && { color: color.green }]}>{!link.paymentUrl ? tr('尚未填寫本單連結') : linkError ? tr('連結格式不符合要求') : linkConfirmed ? tr('本單已確認') : reviewState.phase === 'expired' ? tr('本次核對已失效') : reviewState.phase === 'changed' ? tr('付款資料已變更，請重新核對') : tr('格式符合要求，尚未確認')}</Text>
           {reviewState.phase === 'error' && <Text accessibilityRole="alert" style={e.error}>{tr('未能完成本次核對，請重新核對。')}</Text>}
-          <Text style={e.caption}>{tr('可儲存空連結或尚未確認的普通訂單；未完成資料不能用於正式付款請求。')}</Text>
-          <ActionButton title={tr('核對付款資料')} secondary busy={preparingReview || reviewState.phase === 'preparing'} disabled={busy || !linkHost || !!linkError || linkConfirmed} onPress={prepareReview} />
+          <Text style={e.caption}>{prepaid?tr('抵扣後請先核對餘款的付款連結。'):tr('可儲存空連結或尚未確認的普通訂單；未完成資料不能用於正式付款請求。')}</Text>
+          <ActionButton title={tr('核對付款資料')} secondary busy={preparingReview || reviewState.phase === 'preparing'} disabled={busy || invalidCredit || !linkHost || !!linkError || linkConfirmed} onPress={prepareReview} />
+        </>}
         </>}
       </View>
       <View style={f.section} onLayout={(event) => { sectionPositions.current.note = event.nativeEvent.layout.y; }}>
@@ -499,16 +568,16 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
     <View style={[f.footer, { paddingBottom: keyboardVisible ? 6 : Math.max(insets.bottom, 12) }]}>
       {!!fields.total && <Text accessibilityRole="alert" style={e.error}>{trMessage(fields.total)}</Text>}
       <View style={[f.footerRow, !keyboardVisible && expandedFields && { flexDirection: 'column', alignItems: 'stretch' }]}>
-        <View style={{ flex: keyboardVisible || !expandedFields ? 1 : undefined, minWidth: 0, gap: 2 }}><Text style={e.caption}>{tr`應付總額`}</Text>
+        <View style={{ flex: keyboardVisible || !expandedFields ? 1 : undefined, minWidth: 0, gap: 2 }}><Text style={e.caption}>{prepaid?tr('訂單總額'):tr`應付總額`}</Text>
           <Text style={[e.numeric, f.footerTotal, { textAlign: 'left', fontSize: total === null || keyboardVisible ? 16 : 23 }]}>{total === null ? tr("待填寫有效金額") : orderMoney(total,currency)}</Text></View>
         {keyboardVisible ? <TextAction title={tr("完成輸入")} onPress={Keyboard.dismiss} /> :
-          <View style={{ maxWidth: '100%' }}><ActionButton title={isNew ? tr("儲存訂單") : tr("儲存修改")} icon="document-text-outline" busy={busy} disabled={preparingReview || reviewState.phase === 'preparing' || reviewState.phase === 'confirming'} onPress={() => { void save(); }} /></View>}
+          <View style={{ maxWidth: '100%' }}><ActionButton title={isNew ? tr("儲存訂單") : tr("儲存修改")} icon="document-text-outline" busy={busy} disabled={invalidCredit || preparingReview || reviewState.phase === 'preparing' || reviewState.phase === 'confirming'} onPress={() => { void save(); }} /></View>}
       </View>
     </View>
   </KeyboardAvoidingView>
   {customerOpen && <CustomerPicker name={form.buyer} close={()=>setCustomerOpen(false)} select={row=>{
     if (!alive.current || closed.current || saving.current) return;
-    customer.current=row;
+    setBalance(null);setCreditText('');customer.current=row;
     setCustomerOpen(false);
     change({...form,buyer:row.name},'buyer');
   }}/>}

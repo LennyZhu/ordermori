@@ -1,7 +1,7 @@
 import { currencyContext, paymentSupportsCurrency } from './currencyOrder.ts';
 import { isNoticeLocale, noticeCopy, noticeShippingText } from './noticeCopy.ts';
 import type { NoticeLocale } from './noticeCopy.ts';
-import { DomainError, countChars, editable, financialProtectionMessage } from './model.ts';
+import { DomainError, countChars, canSetNoticePreferences, financialProtectionMessage } from './model.ts';
 import type { FinancialState, Order, OrderDetail } from './model.ts';
 import { hasOptionalPayee, paymentIssues, paymentStatus, snapshotOf } from './payment.ts';
 import type { PaymentAsset, PaymentChoice, PaymentSnapshot } from './payment.ts';
@@ -25,7 +25,7 @@ export interface NoticeDocumentV1 {
   version: 1; orderId: string; shopId: string; orderRevision: number; preferencesRevision: number;
   template: NoticeTemplate; locale: NoticeLocale; number: string; createdAt: string; shopName: string; shopDescription: string; buyer: string;
   items: { id: string; position: number; name: string; quantity: number; unitCents: number; lineCents: number }[];
-  subtotalCents: number; discountCents: number; shippingCents: number; totalCents: number;
+  subtotalCents: number; discountCents: number; shippingCents: number; totalCents: number; prepaidCents?: number;
   shipping: Order['shipping_method']; shippingText: string; customerNote: string;
   payment: NonNullable<OrderDetail['payment']>; qr: PaymentAsset | null;
   // Branding participates in the source identity. Runtime verified rights,
@@ -68,9 +68,9 @@ export function noticeProblems(context: NoticeContext): string[] {
     try {
       // The legacy binding validates shared identity, names and amount. Store
       // also verifies the actual persisted currency and raw-URL digest.
-      paymentLinkBindingSource({ ...p, requestId: o.creation_request_id, totalMinor: o.total_cents, currency: 'HKD', minorUnitDigits: 2 });
+      paymentLinkBindingSource({ ...p, requestId: o.creation_request_id, totalMinor: o.total_cents-(o.prepaid_minor??0), currency: 'HKD', minorUnitDigits: 2 });
       if (p.version !== 2 || p.shopId !== o.shop_id || p.qrAssetId !== null || !p.confirmed || !Number.isFinite(Date.parse(p.confirmedAt ?? '')) ||
-        !proof || proof.version !== 1 || proof.requestId !== o.creation_request_id || proof.totalMinor !== o.total_cents || proof.currency !== currency || proof.minorUnitDigits !== minorUnitDigits || !/^[a-f0-9]{64}$/.test(proof.sourceHash)) throw new Error();
+        !proof || proof.version !== 1 || proof.requestId !== o.creation_request_id || proof.totalMinor !== o.total_cents-(o.prepaid_minor??0) || proof.currency !== currency || proof.minorUnitDigits !== minorUnitDigits || !/^[a-f0-9]{64}$/.test(proof.sourceHash)) throw new Error();
     } catch { problems.push('付款連結尚未完成有效的本單確認，請修改訂單並重新核對。'); }
     try { validateCurrentPaymentUrl(p.paymentUrl); }
     catch (cause) {
@@ -111,7 +111,7 @@ function buildLegacyNotice(context: LegacyNoticeContext): NoticeDocumentV1 {
     template: preferences.template, locale: preferences.locale, number: o.order_number, createdAt: o.created_at,
     shopName: o.shop_name_snapshot, shopDescription: o.shop_description_snapshot, buyer: o.buyer_identifier,
     items: items.map((i) => ({ id: i.id, position: i.position, name: i.name_snapshot, quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
-    subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents,
+    subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents, ...(o.prepaid_minor?{prepaidCents:o.prepaid_minor}:{}),
     shipping: o.shipping_method, shippingText: noticeShippingText(preferences.locale, o.shipping_method),
     customerNote: preferences.includeNote ? preferences.noteSnapshot : '', payment: snapshotOf(detail.payment), qr: payment.asset ? { ...payment.asset } : null, branding: preferences.removeBranding && context.canRemoveBranding ? '' : 'Made with OrderMori',
   };
@@ -136,7 +136,7 @@ function buildLinkNotice(context: NoticeContext): NoticeDocumentV2 {
     currency: 'HKD', minorUnitDigits: 2, template: preferences.template, locale: preferences.locale, number: o.order_number, createdAt: o.created_at,
     shopName: o.shop_name_snapshot, shopDescription: o.shop_description_snapshot, buyer: o.buyer_identifier,
     items: items.map(i => ({ id: i.id, position: i.position, name: i.name_snapshot, quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
-    subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents,
+    subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents, ...(o.prepaid_minor?{prepaidCents:o.prepaid_minor}:{}),
     shipping: o.shipping_method, shippingText: noticeShippingText(preferences.locale, o.shipping_method), customerNote: preferences.includeNote ? preferences.noteSnapshot : '',
     payment: { ...payment, confirmation: payment.confirmation && { ...payment.confirmation } }, qr: null,
     branding: preferences.removeBranding && context.canRemoveBranding ? '' : 'Made with OrderMori',
@@ -167,7 +167,7 @@ function buildCurrencyNotice(context: NoticeContext, precision: NoticeCurrencyV3
     ...precision, template: preferences.template, locale: preferences.locale, number: o.order_number, createdAt: o.created_at,
     shopName: o.shop_name_snapshot, shopDescription: o.shop_description_snapshot, buyer: o.buyer_identifier,
     items: positions.map(i => ({ id: i.id, position: i.position, name: i.name_snapshot, quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
-    subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents,
+    subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents, ...(o.prepaid_minor?{prepaidCents:o.prepaid_minor}:{}),
     shipping: o.shipping_method, shippingText: noticeShippingText(preferences.locale, o.shipping_method), customerNote: preferences.includeNote ? preferences.noteSnapshot : '',
     payment, qr: null, branding: preferences.removeBranding && context.canRemoveBranding ? '' : 'Made with OrderMori',
   };
@@ -175,9 +175,9 @@ function buildCurrencyNotice(context: NoticeContext, precision: NoticeCurrencyV3
   return document;
 }
 
-export function validateV3NoticeAmounts(d: Pick<NoticeDocumentV3, 'items' | 'subtotalCents' | 'discountCents' | 'shippingCents' | 'totalCents' | 'shipping'>) {
+export function validateV3NoticeAmounts(d: Pick<NoticeDocumentV3, 'items' | 'subtotalCents' | 'discountCents' | 'shippingCents' | 'totalCents' | 'prepaidCents' | 'shipping'>) {
   const minor = (n: number) => Number.isSafeInteger(n) && n >= 0;
-  if (!Array.isArray(d.items) || !d.items.length || d.items.length > 20 ||
+  if ((d.prepaidCents!==undefined && (!minor(d.prepaidCents)||!d.prepaidCents||d.prepaidCents>=d.totalCents)) || !Array.isArray(d.items) || !d.items.length || d.items.length > 20 ||
     d.items.some((i, n) => i.position !== n || typeof i.name !== 'string' || !i.name.trim() || countChars(i.name) > 120 ||
       !Number.isInteger(i.quantity) || i.quantity < 1 || i.quantity > 999 || !minor(i.unitCents) || !minor(i.lineCents) || i.lineCents !== i.unitCents * i.quantity) ||
     ![d.subtotalCents, d.discountCents, d.shippingCents, d.totalCents].every(minor) || d.totalCents <= 0 || d.discountCents > d.subtotalCents ||
@@ -191,7 +191,7 @@ export function validateV3NoticeAmounts(d: Pick<NoticeDocumentV3, 'items' | 'sub
 export const noticeFileBranding = (file: Pick<NoticeFileRecord, 'branding'>) => file.branding ?? 'Made with OrderMori';
 export const noticeFileLocale = (file: Pick<NoticeFileRecord,'locale'>): NoticeLocale => file.locale ?? 'zh-HK';
 export function firstNoticeLocale(context: NoticeContext, files: readonly NoticeFileRecord[], appLocale: NoticeLocale): NoticeLocale {
-  return context.preferences.revision === 0 && files.length === 0 && editable(context.detail.order, context.detail.financialState) && !noticeStateReason(context.detail.order, context.detail.financialState) ? appLocale : context.preferences.locale;
+  return context.preferences.revision === 0 && files.length === 0 && canSetNoticePreferences(context.detail.order, context.detail.financialState) && !noticeStateReason(context.detail.order, context.detail.financialState) ? appLocale : context.preferences.locale;
 }
 export function noticeSourceKey(document: NoticeDocument): string {
   if (document.version !== 3 || document.payment.kind !== 'payment_link') return JSON.stringify(document);
@@ -223,6 +223,15 @@ export function noticeTextBlocks(d: NoticeDocument): Record<string, string> {
     reminder: c.reminder,
     legal: c.legal, brand: d.branding,
   };
+  if(d.prepaidCents) {
+    const en=d.locale==='en';
+    blocks.grossLabel=en?'Order total':'訂單總額';
+    blocks.gross=money(d.totalCents);
+    blocks.creditLabel=en?'Prepayment applied':'預付款抵扣';
+    blocks.credit='− '+money(d.prepaidCents);
+    blocks.totalLabel=(en?'Remaining due':'尚需支付')+(d.version===3?' · '+d.currency:'');
+    blocks.total=money(d.totalCents-d.prepaidCents);
+  }
   if (!d.branding) delete blocks.brand;
   if (d.shopDescription.trim()) blocks.description = d.shopDescription;
   if (d.discountCents > 0) { blocks.discountLabel = c.discountLabel; blocks.discount = `− ${money(d.discountCents)}`; }
