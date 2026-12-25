@@ -1,3 +1,4 @@
+import { PAYPAL_METHOD_ID, validatePaypalUrl } from '../domain/paymentLink';
 import { inspectMoneyInput, moneyFromMinor, moneyInputText } from '../domain/staged/money';
 import type { Account } from '../data/prepayments';
 import { CustomerPicker } from './Customers';
@@ -397,7 +398,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   const full=prepaid>0 && prepaid===total;
   const link = form.payment?.kind === 'payment_link' ? form.payment : null;
   let linkHost = '', linkError = '';
-  try { if (link?.paymentUrl) { linkHost = validatePaymentUrl(link.paymentUrl).displayHost; validateCurrentPaymentUrl(link.paymentUrl); } } catch (cause) { linkError = errorMessage(cause); }
+  try { if (link?.paymentUrl) { linkHost = validatePaymentUrl(link.paymentUrl).displayHost; validateCurrentPaymentUrl(link.paymentUrl); if(link.methodId===PAYPAL_METHOD_ID) validatePaypalUrl(link.paymentUrl); } } catch (cause) { linkError = errorMessage(cause); }
   const linkConfirmed = !!link?.confirmed || reviewState.phase === 'confirmed';
   const itemChange = (id:string,key:'name'|'price'|'quantity',value:string) => {
     if(!current.current || actualCurrency.current!==currency) return;
@@ -549,10 +550,11 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         <OrderPaymentSection currency={currency} value={form.payment} disabled={busy} onChange={(payment) => change({ ...form, payment, paymentChosen: true }, 'payment')} />
         {link && <>
           {!!link.accountName && <Text style={e.body}>{link.accountName}</Text>}
-          <CompactField ref={ref => { inputs.current.paymentUrl = ref; }} label={tr('本單付款連結')} accessibilityLabel={tr('本單付款連結')} value={link.paymentUrl}
+          <CompactField ref={ref => { inputs.current.paymentUrl = ref; }} label={link.methodId===PAYPAL_METHOD_ID?tr('本單 PayPal 收款連結'):tr('本單付款連結')} value={link.paymentUrl}
             editable={!busy} multiline keyboardType="url" autoCapitalize="none" autoCorrect={false} spellCheck={false} autoComplete="off" textContentType="none" smartInsertDelete={false}
             onFocus={() => revealInput('paymentUrl')} onBlur={() => releaseInput('paymentUrl')}
             onChangeText={paymentUrl => change({ ...form, payment: { ...link, paymentUrl } }, 'paymentUrl')} error={linkError ? trMessage(linkError) : undefined} />
+          {link.methodId===PAYPAL_METHOD_ID && <Text style={e.caption}>{tr('只接受 paypal.com 或 paypal.me 連結。請在 PayPal 核對收款人、應付金額及幣種，到帳後手動確認。')}</Text>}
           {!!linkHost && <><Text style={e.caption}>{tr('付款網域')}</Text><Text style={e.body}>{linkHost}</Text></>}
           <Text accessibilityLiveRegion="polite" style={[e.caption, linkConfirmed && !linkError && { color: color.green }]}>{!link.paymentUrl ? tr('尚未填寫本單連結') : linkError ? tr('連結格式不符合要求') : linkConfirmed ? tr('本單已確認') : reviewState.phase === 'expired' ? tr('本次核對已失效') : reviewState.phase === 'changed' ? tr('付款資料已變更，請重新核對') : tr('格式符合要求，尚未確認')}</Text>
           {reviewState.phase === 'error' && <Text accessibilityRole="alert" style={e.error}>{tr('未能完成本次核對，請重新核對。')}</Text>}

@@ -35,7 +35,7 @@ import type { NoticeContext, NoticeFileRecord, NoticePreferences } from '../doma
 import { noticeFailure, NoticeStageError } from '../domain/noticeDiagnostics.ts';
 import type { NoticeStage } from '../domain/noticeDiagnostics.ts';
 import { noticeSchemaDiagnostic } from './noticeCompatibility.ts';
-import { buildCurrencyPaymentLinkConfirmation, validatePaymentLinkMethod, validateCurrencyPaymentLinkSnapshot } from '../domain/paymentLink.ts';
+import { isPaypalSource, buildCurrencyPaymentLinkConfirmation, validatePaymentLinkMethod, validateCurrencyPaymentLinkSnapshot } from '../domain/paymentLink.ts';
 import type { PaymentLinkMethod, PaymentLinkSnapshotV2, PaymentLinkBindingInput, StagedPaymentSnapshot } from '../domain/paymentLink.ts';
 import { validatePaymentUrl, validateCurrentPaymentUrl } from '../domain/paymentLinkUrl.ts';
 import { buildPaymentMessage } from '../domain/paymentMessage.ts';
@@ -435,7 +435,7 @@ export class OrderStore {
       const before=this.currencyDraftRow(row),next=captureCurrencyDraft(JSON.parse(serialized),state.active_shop_id);
       if(next.customerId) await this.ownedCustomer(next.customerId,state.active_shop_id);
       if((next.currency!==before.currency || next.minorUnitDigits!==before.minorUnitDigits) && (!pristineCurrencyDraft(before) || !pristineCurrencyDraft(next))) throw currencyError();
-      if(next.input.payment?.kind==='payment_link') {
+      if(next.input.payment?.kind==='payment_link' && !isPaypalSource(next.input.payment)) {
         const method=await this.linkMethod();
         if(!method || method.methodId!==next.input.payment.methodId || method.revision<next.input.payment.revision) throw currencyError();
       }
@@ -617,6 +617,7 @@ export class OrderStore {
     return { shopId: state.active_shop_id, requestId: draft.request_id, key: `draft:${draft.request_id}`, editSeq: draft.edit_seq, currency, minorUnitDigits };
   }
   private async assertLinkMethod(selection: PaymentLinkSnapshotV2, existing: StagedPaymentSnapshot | null) {
+    if (isPaypalSource(selection)) return;
     // An unchanged historical source remains independent of current shop settings.
     if (existing?.kind === 'payment_link' && selection.methodId === existing.methodId && selection.revision === existing.revision &&
       selection.serviceName === existing.serviceName && selection.accountName === existing.accountName) return;
@@ -968,8 +969,10 @@ export class OrderStore {
       const row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE request_id=?',[requestId]);
       const envelope=row && JSON.parse(row.payload).version===3 ? this.currencyDraftRow(row) : null;
       if(envelope) assertHkdRecord({currency:envelope.currency,minor_unit_digits:envelope.minorUnitDigits});
-      const method = await this.linkMethod();
-      if (!method || method.methodId !== captured.payment.methodId || method.revision < captured.payment.revision) throw linkError();
+      if (!isPaypalSource(captured.payment)) {
+        const method = await this.linkMethod();
+        if (!method || method.methodId !== captured.payment.methodId || method.revision < captured.payment.revision) throw linkError();
+      }
       const result = await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1 AND request_id=? AND shop_id=? AND is_active=1 AND edit_seq<=?',
         [JSON.stringify(envelope ? {version:3,currency:envelope.currency,minorUnitDigits:envelope.minorUnitDigits,input:captured} : { version: 2, input: captured }), editSeq, this.now(), requestId, state.active_shop_id, editSeq]);
       if (result.changes) this.emit();

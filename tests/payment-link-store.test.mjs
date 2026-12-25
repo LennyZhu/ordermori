@@ -1,3 +1,6 @@
+import { currencyOrderInput } from '../src/domain/currencyOrder.ts';
+import { draftFromEditor, editorFromDraft } from '../src/ui/paymentLinkEditor.ts';
+import { buildPaymentMessage } from '../src/domain/paymentMessage.ts';
 import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +15,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { OrderStore } from '../src/data/store.ts';
 import { blankInput, financialProtectionMessage } from '../src/domain/model.ts';
-import { paymentLinkSnapshotOfMethod, buildPaymentLinkConfirmation } from '../src/domain/paymentLink.ts';
+import { paypalSelection, validatePaypalUrl, paymentLinkSnapshotOfMethod, buildPaymentLinkConfirmation } from '../src/domain/paymentLink.ts';
 import { linkDraftSelection } from '../src/data/paymentLinkData.ts';
 import { PAYMENT_LINK_MIGRATION } from '../src/data/paymentLinkMigration.ts';
 import { PAYMENT_KINDS } from '../src/domain/payment.ts';
@@ -502,4 +505,61 @@ test('[SQLite] unsupported schema is rejected and the previous release has a v11
     assert.equal(PAYMENT_LINK_MIGRATION.version,12);
     assert.match(readFileSync(new URL('../src/data/paymentLinkCrypto.ts',import.meta.url),'utf8'),/digestStringAsync\(CryptoDigestAlgorithm\.SHA256, source\)/);
   }finally{f.close();}
+});
+
+test('[PayPal] exact HTTPS host and path required, original payment URL retained',()=>{
+  for(const address of ['https://www.paypal.com/ncp/payment/TEST?x=a%2Bb','https://paypal.me/Example/24.68HKD']){
+    assert.equal(validatePaypalUrl(address).original,address);
+  }
+  for(const address of ['http://paypal.me/test','https://paypal.com.evil.invalid/a','https://evil.invalid/paypal.me/a',
+    'https://paypal.com@evil.invalid/a','https://paypal.me:444/test','https://paypal.com/','https://paypal.com/../']){
+    assert.throws(()=>validatePaypalUrl(address));
+  }
+});
+
+test('[PayPal] built-in selection survives drafts, independent checkout, manual payment and ZIP restore',async t=>{
+  const f=await fixture(21,true),s=f.store;
+  t.after(f.close);
+  const {shopId}=await s.getShopCurrency(),d=await s.openCurrencyDraft();
+  const payment={...paypalSelection(shopId),paymentUrl:'https://paypal.me/Example/24.68HKD'};
+  const value=currencyOrderInput(input(payment),'HKD');
+  await s.saveCurrencyDraft(d.requestId,1,currencyOrderInput(draftFromEditor(value.input),'HKD'),0);
+  const restored=await s.openCurrencyDraft();
+  assert.deepEqual(editorFromDraft(restored.input).payment,payment);
+  assert.equal(await s.getPaymentLinkMethod(),null);
+  await inspectZip(await pack(f),f.dir);
+  const other=await service(f);
+  const target={requestId:d.requestId};
+  const review=await s.prepareCurrencyPaymentLinkReview(target,value);
+  assert.equal(review.totalMinor,2468);
+  const {confirmationToken}=await s.confirmPaymentLinkReview(review.reviewId);
+  const id=await s.createCurrencyOrder(d.requestId,value,{paymentLinkConfirmationToken:confirmationToken});
+  assert.deepEqual(await s.getPaymentLinkMethod(),other);
+  assert.equal((await s.getCurrencyOrder(id)).order.payment_status,'unpaid');
+  const doc=await s.getPaymentRequest(id);
+  assert.equal(doc.payment.serviceName,'PayPal');
+  assert.ok(buildPaymentMessage(doc).includes(payment.paymentUrl));
+  await s.changeCurrencyOrderStatus(id,1,'mark_paid','');
+  assert.equal((await s.getCurrencyOrder(id)).order.payment_status,'paid');
+  const backup=await inspectZip(await pack(f),f.dir);
+  assert.equal(JSON.parse(backup.order_payment_snapshots[0].payload).paymentUrl,payment.paymentUrl);
+});
+
+test('[PayPal] store rejects wrong recipient source, shop, host and reused amount confirmation',async t=>{
+  const f=await fixture(21),s=f.store;
+  t.after(f.close);
+  const {shopId}=await s.getShopCurrency(),d=await s.openCurrencyDraft();
+  const payment={...paypalSelection(shopId),paymentUrl:'https://www.paypal.com/ncp/payment/TEST'};
+  const value=currencyOrderInput(input(payment),'HKD');
+  const target={requestId:d.requestId};
+  for(const patch of [{serviceName:'Other'},{revision:2},{accountName:'Spoof'},{shopId:'outside'},{paymentUrl:url}]){
+    const bad=currencyOrderInput(input({...payment,...patch}),'HKD');
+    await assert.rejects(s.prepareCurrencyPaymentLinkReview(target,bad));
+    await assert.rejects(s.createCurrencyOrder(d.requestId,bad));
+  }
+  const review=await s.prepareCurrencyPaymentLinkReview(target,value,500);
+  assert.equal(review.totalMinor,1968);
+  const {confirmationToken}=await s.confirmPaymentLinkReview(review.reviewId);
+  await assert.rejects(s.createCurrencyOrder(d.requestId,value,{paymentLinkConfirmationToken:confirmationToken}));
+  assert.equal((await s.getCurrencyHome()).quota.used,0);
 });

@@ -103,6 +103,13 @@ export default function PaymentsScreen() {
         </View>
       </View>;
     })}<View style={[e.divider, { marginHorizontal: 14 }]} />
+      <View style={[e.inset,e.row,{minHeight:72}]}>
+        <Ionicons name="logo-paypal" size={20} color={color.ink}/>
+        <View style={{flex:1,gap:2}}><Text style={e.fieldLabel}>PayPal</Text>
+          <Text style={e.caption}>{tr('毋須預設。開單時選擇 PayPal，貼上該訂單的收款連結，到帳後手動確認。')}</Text>
+        </View>
+      </View>
+      <View style={[e.divider,{marginHorizontal:14}]}/>
       <Pressable accessibilityRole="button" accessibilityLabel={tr('付款連結')} disabled={busy} onPress={() => router.push({ pathname: '/shop/payments/[kind]', params: { kind: 'payment_link' } })}
         style={({ pressed }) => [e.inset, e.row, { minHeight: 72 }, (pressed || busy) && e.pressed]}>
         <Ionicons name="link-outline" size={20} color={color.ink} />

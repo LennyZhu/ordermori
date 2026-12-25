@@ -1,5 +1,10 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {id:'paypalOrderLink',zh:'本單 PayPal 收款連結',en:'PayPal payment link for this order'},
+  {id:'paypalMethod',zh:'每張訂單獨立貼上連結',en:'Paste a separate link for each order'},
+  {id:'paypalGuide',zh:'毋須預設。開單時選擇 PayPal，貼上該訂單的收款連結，到帳後手動確認。',en:'No setup needed. Choose PayPal when taking an order, paste its payment link and confirm receipt manually.'},
+  {id:'paypalHost',zh:'請貼上 paypal.com 或 paypal.me 的完整 HTTPS 收款連結。',en:'Paste a full HTTPS payment link on paypal.com or paypal.me.'},
+  {id:'paypalCheck',zh:'只接受 paypal.com 或 paypal.me 連結。請在 PayPal 核對收款人、應付金額及幣種，到帳後手動確認。',en:'Use paypal.com or paypal.me. Check the recipient, amount due and currency in PayPal. Confirm receipt manually after payment arrives.'},
   {id:'uiRange17',zh:'尚無客戶',en:'No customers yet'},
   {id:'uiRange16',zh:'%{v0} 張訂單',en:'Orders · %{v0}'},
   {id:'uiRange15',zh:'期間利潤',en:'Period profit'},

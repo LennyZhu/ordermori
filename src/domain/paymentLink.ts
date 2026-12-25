@@ -78,6 +78,28 @@ export function validatePaymentLinkMethod(value: unknown): PaymentLinkMethod {
     confirmedAt: confirmationTime(confirmed, confirmedAt), updatedAt };
 }
 
+// Built-in order-level source. No saved shop URL, default or reusable consent.
+export const PAYPAL_METHOD_ID = 'builtin:paypal:v1';
+export function paypalSelection(shopId:string):PaymentLinkSnapshotV2 {
+  identity(shopId);
+  return {kind:'payment_link',version:2,methodId:PAYPAL_METHOD_ID,shopId,revision:1,
+    serviceName:'PayPal',accountName:'',paymentUrl:'',qrAssetId:null,
+    confirmed:false,confirmedAt:null,confirmation:null};
+}
+export function isPaypalSource(value:Pick<PaymentLinkSnapshotV2,'methodId'|'revision'|'serviceName'|'accountName'>) {
+  if(value.methodId!==PAYPAL_METHOD_ID) return false;
+  if(value.revision!==1 || value.serviceName!=='PayPal' || value.accountName!=='') invalid();
+  return true;
+}
+export function validatePaypalUrl(url:string) {
+  const parsed=validatePaymentUrl(url);
+  if(parsed.port || !['paypal.com','www.paypal.com','paypal.me','www.paypal.me'].includes(parsed.hostname)
+    || !/[^/]/.test(new URL(url).pathname)) {
+    throw new DomainError('url_domain','請貼上 paypal.com 或 paypal.me 的完整 HTTPS 收款連結。');
+  }
+  return parsed;
+}
+
 // Selecting a service never copies a URL or converts shop consent into order consent.
 export function paymentLinkSnapshotOfMethod(value: unknown): PaymentLinkSnapshotV2 {
   const method = validatePaymentLinkMethod(value);
@@ -142,7 +164,9 @@ async function validateSnapshot(value: unknown, order: PaymentLinkSnapshotContex
   identity(methodId); identity(shopId); names(serviceName, accountName); context(order,multi);
   if (kind !== 'payment_link' || version !== 2 || shopId !== order.shopId || !positiveInteger(revision) || typeof accountName !== 'string' ||
     typeof paymentUrl !== 'string' || qrAssetId !== null || typeof confirmed !== 'boolean') invalid();
-  if (paymentUrl !== '') validatePaymentUrl(paymentUrl);
+  if (isPaypalSource({methodId,revision,serviceName,accountName})) {
+    if(paymentUrl) validatePaypalUrl(paymentUrl);
+  } else if (paymentUrl !== '') validatePaymentUrl(paymentUrl);
   if (!confirmed) {
     if (confirmedAt !== null || confirmation !== null) invalid();
     return { kind, version, methodId, shopId, revision, serviceName, accountName, paymentUrl, qrAssetId, confirmed, confirmedAt, confirmation };

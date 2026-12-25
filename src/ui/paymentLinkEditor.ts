@@ -1,3 +1,4 @@
+import { PAYPAL_METHOD_ID, validatePaypalUrl } from '../domain/paymentLink.ts';
 import type { CurrencyDraftEnvelope } from '../domain/currencyOrder.ts';
 import { currencyOrderInput, evaluateCurrencyOrder } from '../domain/currencyOrder.ts';
 import { getCurrencyDefinition } from '../domain/staged/currency.ts';
@@ -11,7 +12,10 @@ import { validateCurrentPaymentUrl } from '../domain/paymentLinkUrl.ts';
 
 export function validateEditorPaymentLink(input: OrderWriteInput, stored: StagedPaymentSnapshot | null = null) {
   const payment = input.payment;
-  if (payment?.kind === 'payment_link' && payment.paymentUrl && !samePaymentLinkSelection(payment, stored)) validateCurrentPaymentUrl(payment.paymentUrl);
+  if (payment?.kind === 'payment_link' && payment.paymentUrl && !samePaymentLinkSelection(payment, stored)) {
+    if(payment.methodId===PAYPAL_METHOD_ID) validatePaypalUrl(payment.paymentUrl);
+    else validateCurrentPaymentUrl(payment.paymentUrl);
+  }
 }
 
 export function pendingLink(payment: PaymentLinkSnapshotV2): PaymentLinkSnapshotV2 {
