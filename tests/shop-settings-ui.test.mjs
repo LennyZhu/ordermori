@@ -1024,3 +1024,25 @@ test('compact costs show missing values, profit and expandable breakdown while r
   assert.match(row(render,'訂單利潤').props.value,/−.*50\.00/);
   assert.match(content(toggle()),/利潤率 —/);
 });
+
+test('backup page keeps privacy visible and folds technical details in both languages',async()=>{
+  for(const locale of ['zh-HK','en']){
+    await translations(locale);
+    const zh=locale==='zh-HK',alerts=[];
+    const screen=ui({alerts,backup:{backupLastCreated:async()=>null}});
+    const render=screen.mount(screen.load('app/shop/backup.tsx').default);
+    render();await settle();
+    assert.match(content(render()),zh?/備份未加密/:/unencrypted/);
+    assert.doesNotMatch(content(render()),/256 MB|備份提醒|Backup reminders/);
+    assert.ok(title(render(),i18n.tr('從備份還原')));
+    const toggle=()=>button(render(),i18n.tr('備份與還原說明'));
+    toggle().props.onPress();
+    assert.match(content(render()),/256 MB/);
+    assert.match(content(render()),zh?/完整備份包含/:/Full backups include/);
+    toggle().props.onPress();
+    assert.doesNotMatch(content(render()),/256 MB/);
+    title(render(),i18n.tr('建立備份')).props.onPress();
+    assert.match(alerts.pop()[1],zh?/付款連結/:/payment links/);
+  }
+  await translations('zh-HK');
+});

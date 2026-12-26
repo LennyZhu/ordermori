@@ -1,5 +1,10 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {"id": "backupCompactEmpty", "zh": "此裝置尚未建立備份。", "en": "No backup created on this device yet."},
+  {"id": "backupCompactFiles", "zh": "請在「檔案」確認備份已儲存。", "en": "Check Files to confirm the backup was saved."},
+  {"id": "backupCompactPrivacy", "zh": "備份未加密，含客戶及收款資料。請妥善保管，只還原可信的備份。", "en": "Backups are unencrypted and contain customer and payment details. Keep them private and restore only trusted files."},
+  {"id": "backupCompactRestore", "zh": "還原不合併資料、不重設額度，也不授予 Pro。缺少已確認的預付款交易，或與本機財務紀錄衝突時，將無法還原。", "en": "Restoring won’t merge data, reset usage or grant Pro. Missing confirmed prepayment transactions or conflicting financial records block the restore."},
+  {"id": "backupCompactDetails", "zh": "備份與還原說明", "en": "Backup and restore details"},
   {"id": "shipmentTitle", "zh": "發貨通知", "en": "Shipping notice"},
   {"id": "shipmentEligibility", "zh": "只有已登記發貨的有效訂單可以製作發貨通知。", "en": "Shipping notices are available only for active orders marked as shipped."},
   {"id": "shipmentCopy", "zh": "複製發貨通知", "en": "Copy shipping notice"},
