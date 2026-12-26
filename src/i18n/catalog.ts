@@ -1,5 +1,14 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {"id": "newsTitle", "zh": "新功能介紹", "en": "What’s New"},
+  {"id": "newsSkip", "zh": "略過", "en": "Skip"},
+  {"id": "newsStart", "zh": "開始使用", "en": "Get started"},
+  {"id": "newsPayPal", "zh": "用 PayPal 收款", "en": "Accept payments with PayPal"},
+  {"id": "newsLink", "zh": "開單時，在「本次收款方式」選擇 PayPal，貼上本單的收款連結。", "en": "Choose PayPal when creating an order and paste the payment link for that order."},
+  {"id": "newsConfirm", "zh": "請在 PayPal 核對收款人、金額及幣種，到帳後手動確認。", "en": "Check the recipient, amount and currency in PayPal. Mark the order as paid once the money arrives."},
+  {"id": "newsTips", "zh": "你也可以試試", "en": "More to explore"},
+  {"id": "newsTrack", "zh": "在「我的店舖」的設定開啟追蹤，就能逐項標記到貨或斷貨。", "en": "Turn on Item Arrival Tracking in My Shop → Settings to mark individual items as arrived or out of stock."},
+  {"id": "newsCosts", "zh": "在訂單詳情記錄商品和運費成本，再到「經營」按日期查看利潤。", "en": "Record item and shipping costs in order details, then view profit by date in Business."},
   {id:'paypalOrderLink',zh:'本單 PayPal 收款連結',en:'PayPal payment link for this order'},
   {id:'paypalMethod',zh:'每張訂單獨立貼上連結',en:'Paste a separate link for each order'},
   {id:'paypalGuide',zh:'毋須預設。開單時選擇 PayPal，貼上該訂單的收款連結，到帳後手動確認。',en:'No setup needed. Choose PayPal when taking an order, paste its payment link and confirm receipt manually.'},

@@ -1,3 +1,4 @@
+import { FirstLook } from '../../src/ui/WhatsNew';
 import type { ArrivalFilter } from '../../src/ui/arrivalPresentation';
 import { arrivalFilterLabel, arrivalFilters, matchesArrival, progress } from '../../src/ui/arrivalPresentation';
 import type { ArrivalSummary } from '../../src/data/orderManagement';
@@ -80,6 +81,7 @@ export default function OrdersScreen() {
     router.push('/order/new');
   };
   return <SafeAreaView edges={['top', 'left', 'right']} style={s.page}>
+    {data && !loading && !error && <FirstLook />}
     <FlatList data={visibleOrders} keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled"
       contentContainerStyle={[e.content, { flexGrow: 1, gap: 0 }]}
       ListHeaderComponent={<View style={{ gap: 16, marginBottom: 10 }}>

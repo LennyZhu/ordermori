@@ -6,7 +6,7 @@ import { SQLiteStorage } from 'expo-sqlite/kv-store';
 import { language, tr } from './index';
 import { color } from '../ui/theme';
 // Separate device preference DB: restoring a business backup cannot replace it.
-const storage = new SQLiteStorage('ordermori-device-preferences.db');
+export const devicePreferences = new SQLiteStorage('ordermori-device-preferences.db');
 export function useLanguage() {
   useSyncExternalStore(language.subscribe, language.snapshot, language.snapshot);
   return { preference:language.preference, locale:language.locale, select:language.select };
@@ -17,7 +17,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false), [error, setError] = useState(false), [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
-    language.initialize(storage, getLocales().map(locale => locale.languageTag)).then(() => { if (active) { setReady(true); setError(false); } }).catch(() => { if (active) setError(true); });
+    language.initialize(devicePreferences, getLocales().map(locale => locale.languageTag)).then(() => { if (active) { setReady(true); setError(false); } }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [retry]);
   useEffect(() => { language.setSystem(locales.map(locale => locale.languageTag)); }, [locales]);

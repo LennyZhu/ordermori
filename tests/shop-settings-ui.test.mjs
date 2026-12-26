@@ -15,7 +15,7 @@ const translations = (preference, system = preference) => i18n.language.initiali
   getItem: async () => preference, setItem: async () => {},
 }, [system]);
 const modules = new Map();
-function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
+function ui({ store, pro, changes, alerts = [], backup, orderId, devicePreferences } = {}) {
   const paths = [], opened = [];
   const router = { push: path => paths.push(path), replace: path => paths.splice(-1, 1, path) };
   let hooks;
@@ -24,6 +24,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
     react: {
       ...React,
       useMemo: compute => compute(),
+      useCallback: callback => callback,
       useEffect: (...args) => hooks.effect(...args),
       useRef: current => hooks.value(() => ({ current })),
       useState: initial => {
@@ -36,7 +37,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       ActionSheetIOS:{showActionSheetWithOptions:(...args)=>alerts.push(args)}, Alert: { alert: (...args) => alerts.push(args) }, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
       useWindowDimensions: () => ({ fontScale: 2 }), Linking: { openURL: async url => { opened.push(url); } } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ bottom: 34 }) },
-    'expo-router': { usePreventRemove:()=>{}, useLocalSearchParams: () => ({id:orderId}), useRouter: () => router, Stack: { Screen: 'StackScreen' }, Tabs: { Screen: 'TabScreen' } },
+    'expo-router': { useFocusEffect: fn=>hooks.effect(fn,[]), usePreventRemove:()=>{}, useLocalSearchParams: () => ({id:orderId}), useRouter: () => router, Stack: { Screen: 'StackScreen' }, Tabs: { Screen: 'TabScreen' } },
     'expo-status-bar': { StatusBar: 'StatusBar' },
     'expo-constants': { expoConfig: { extra: { legal: require('../config/release.json') } } },
     '@expo/vector-icons/Ionicons': 'Ionicons',
@@ -49,7 +50,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
     runInNewContext(modules.get(file), { React, exports, setInterval:()=>0,clearInterval:()=>{}, require(name) {
       if (Object.hasOwn(platform, name)) return platform[name];
       if (name.endsWith('/i18n')) return i18n;
-      if (name.endsWith('/i18n/react')) return { useLanguage: () => i18n.language, LanguageProvider: 'LanguageProvider' };
+      if (name.endsWith('/i18n/react')) return { devicePreferences, useLanguage: () => i18n.language, LanguageProvider: 'LanguageProvider' };
       if (name.endsWith('/backupNative')) return backup;
       if (name.endsWith('/AppProvider')) return { useApp: () => ({ store, restoreData:backup?.restoreData, version: changes?.version }), AppProvider: 'AppProvider' };
       if (name.endsWith('/usePro')) return { usePro: () => pro };
@@ -63,7 +64,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId } = {}) {
       }
       if (name.endsWith('/common')) return { s: {}, dateText: String, shippingText:{}, statusText:{}, color: require('../src/ui/theme.ts').color, Loading: 'Loading', ErrorNotice: 'ErrorNotice' };
       const path = resolve(dirname(file), name);
-      return /(?:editorial|BusinessDates|ShopPlanCard|PrivacyPolicyLink)$/.test(path) ? load(path + '.tsx') : require(path + '.ts');
+      return /(?:editorial|WhatsNew|BusinessDates|ShopPlanCard|PrivacyPolicyLink)$/.test(path) ? load(path + '.tsx') : require(path + '.ts');
     } });
     return exports;
   };
@@ -756,4 +757,68 @@ test('[UI FIX2] compact order statuses omit only active and retain cancellation'
   assert.equal(labels('active',false).length,3);
   assert.deepEqual(labels('active',true),labels('active',false).slice(1));
   assert.deepEqual(labels('cancelled',true),labels('cancelled',false));
+});
+
+test('[150] first look is acknowledged only on display, then stays dismissed across restarts', async()=>{
+  await translations('zh-HK');
+  const values=new Map([['ordermori.whats-new.1.4','seen']]);
+  const devicePreferences={getItem:async key=>values.get(key)??null,setItem:async(key,value)=>values.set(key,value)};
+  const screen=ui({devicePreferences});
+  const first=screen.mount(screen.load('src/ui/WhatsNew.tsx').FirstLook);
+  assert.equal(first(),null);
+  await settle();
+  const sheet=first();
+  assert.ok(sheet.props.automatic);
+  const render=screen.mount(sheet.type,sheet.props);
+  assert.equal(values.size,1);
+  render().props.onShow();
+  assert.equal(values.get('ordermori.whats-new.1.5'),'seen');
+  title(render(),'略過').props.onPress();
+  assert.equal(first(),null);
+  const restart=ui({devicePreferences});
+  const again=restart.mount(restart.load('src/ui/WhatsNew.tsx').FirstLook);
+  again(); await settle();
+  assert.equal(again(),null);
+});
+
+test('[150] settings replays the bilingual guide and closes without navigation',async()=>{
+  for(const locale of ['en','zh-HK']){
+    await translations(locale);
+    const screen=ui({devicePreferences:{setItem:async()=>{}}});
+    const settings=screen.mount(screen.load('app/settings/index.tsx').default);
+    const zh=locale==='zh-HK';
+    for(let i=0;i<2;i++){
+      button(settings(),zh?'新功能介紹':'What’s New').props.onPress();
+      const sheet=find(settings(),n=>n.type.name==='WhatsNew');
+      const guide=screen.mount(sheet.type,sheet.props)();
+      guide.props.onShow();
+      assert.match(content(guide),/PayPal/);
+      assert.match(content(guide),zh?/商品到貨追蹤/:/Item Arrival Tracking/);
+      assert.match(content(guide),zh?/成本及利潤/:/Costs & profit/);
+      title(guide,zh?'完成':'Done').props.onPress();
+      assert.equal(find(settings(),n=>n.type.name==='WhatsNew'),undefined);
+    }
+    assert.deepEqual(screen.paths,[]);
+  }
+});
+
+test('[150] preference failures do not block orders or repeat the guide in session',async()=>{
+  await translations('en');
+  const fail=async()=>{throw Error('unavailable');};
+  const screen=ui({devicePreferences:{getItem:fail,setItem:fail}});
+  const unavailable=screen.mount(screen.load('src/ui/WhatsNew.tsx').FirstLook);
+  unavailable(); await settle();
+  assert.equal(unavailable(),null);
+  const writable=ui({devicePreferences:{getItem:async()=>null,setItem:fail}});
+  const {FirstLook}=writable.load('src/ui/WhatsNew.tsx');
+  const first=writable.mount(FirstLook);
+  first(); await settle();
+  const sheet=first(),guide=writable.mount(sheet.type,sheet.props)();
+  guide.props.onShow();
+  title(guide,'Get started').props.onPress();
+  assert.equal(first(),null);
+  const remount=writable.mount(FirstLook);
+  remount(); await settle();
+  assert.equal(remount(),null);
+  await translations('zh-HK');
 });

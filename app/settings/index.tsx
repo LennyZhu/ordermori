@@ -1,3 +1,4 @@
+import { WhatsNew } from '../../src/ui/WhatsNew';
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../src/AppProvider';
 import { errorMessage } from '../../src/domain/model';
@@ -13,6 +14,7 @@ import { PrivacyPolicyLink, SupportLink } from '../../src/ui/PrivacyPolicyLink';
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const [showNews, setShowNews] = useState(false);
   const { preference } = useLanguage();
   const language = preference === 'system' ? tr('跟隨系統') : preference === 'en' ? 'English' : '繁體中文（香港）';
 
@@ -45,6 +47,12 @@ export default function SettingsScreen() {
       </View>
       <View style={{ gap: 8 }}>
         <SectionHeading title={tr('關於與支援')} />
+        <Pressable accessibilityRole="button" onPress={() => setShowNews(true)}
+          style={({ pressed }) => [e.surface, e.inset, e.row, { minHeight: 52 }, pressed && e.pressed]}>
+          <Ionicons name="sparkles-outline" size={21} color={color.ink} accessible={false} />
+          <Text style={[e.fieldLabel, { flex: 1 }]}>{tr('新功能介紹')}</Text>
+          <Ionicons name="chevron-forward" size={16} color={color.muted} accessible={false} />
+        </Pressable>
         <PrivacyPolicyLink />
         <SupportLink />
       </View>
@@ -56,6 +64,7 @@ export default function SettingsScreen() {
         <Text style={e.caption}>{tr('資料只儲存在此裝置，請自行保管備份；刪除 App 將移除本機資料。')}</Text>
       </View>
     </ScrollView>
+    {showNews && <WhatsNew close={() => setShowNews(false)} />}
   </SafeAreaView>;
 }
 
