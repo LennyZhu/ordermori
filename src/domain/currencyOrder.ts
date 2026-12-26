@@ -80,10 +80,15 @@ export function captureCurrencyDraft(value: CurrencyDraftEnvelope, shopId: strin
   }
   return copy;
 }
-export function pristineCurrencyDraft(value: CurrencyDraftEnvelope): boolean {
+export function pristineCurrencyDraft(value: Pick<CurrencyDraftEnvelope,'input'>): boolean {
   const i=value.input;
   return !i.buyer.trim() && !i.note.trim() && i.items.length===1 && !i.items[0].name.trim() && !i.items[0].price.trim() &&
     i.items[0].quantity==='1' && i.discount==='' && i.shipping==='included' && i.shippingFee==='0' && i.payment==null;
+}
+// Opening an editor may populate the shop default before any user input.
+export function untouchedDraft({input,customerId}:Pick<CurrencyDraftEnvelope,'input'|'customerId'>,editSeq:number) {
+  return editSeq===0 && !customerId && !input.paymentChosen && input.payment?.kind!=='payment_link' &&
+    pristineCurrencyDraft({input:{...input,payment:null}});
 }
 export function evaluateCurrencyOrder(value: CurrencyOrderInput, strict = true) {
   const {input,currency}=captureCurrencyInput(value);

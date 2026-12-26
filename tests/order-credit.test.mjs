@@ -211,7 +211,7 @@ test('[150 A2] copying a credited order never reuses its payment link, confirmat
   const {confirmationToken}=await s.confirmPaymentLinkReview(review.reviewId);
   const id=await create(4000,{},confirmationToken);
   const before=await account(),notice=await s.getPaymentRequest(id);
-  assert.equal(await s.copyOrderToDraft(id,1),true);
+  assert.equal(typeof await s.copyOrderToDraft(id,1),'string');
   const draft=await s.openCurrencyDraft();
   assert.equal(draft.input.payment,null);
   assert.doesNotMatch(JSON.stringify(draft.input),/checkout.example.invalid/);

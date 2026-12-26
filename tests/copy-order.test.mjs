@@ -25,7 +25,7 @@ for(const currency of SUPPORTED_CURRENCIES) test('[150 A2] '+currency+' duplicat
   await s.saveCustomer({name:'Renamed'},customer);
   if(currency!=='HKD') await s.saveShopCurrency(shop.shopId,(await s.getShopCurrency()).revision,'HKD');
   const before=await s.getCurrencyOrder(id);
-  assert.equal(await s.copyOrderToDraft(id,1),true);
+  assert.equal(typeof await s.copyOrderToDraft(id,1),'string');
   const copy=await s.openCurrencyDraft();
   assert.notEqual(copy.requestId,draft.requestId);
   assert.equal(copy.customer.id,customer.id);
@@ -61,7 +61,7 @@ test('[150 A2] paid order remains locked, copy starts without notes, costs, arri
   await s.saveOrderCosts({...costs,items:costs.items.map(i=>({...i,unit:100})),freight:10});
   await s.changeStatus(id,1,'mark_paid','');
   const before=await s.getCurrencyOrder(id);
-  assert.equal(await s.copyOrderToDraft(id,2),true);
+  assert.equal(typeof await s.copyOrderToDraft(id,2),'string');
   const d=await s.openCurrencyDraft();
   assert.equal(d.customerId,undefined);
   const next=await s.createCurrencyOrder(d.requestId,currencyOrderInput(d.input,d.currency));
@@ -81,13 +81,12 @@ test('[150 A2] draft conflicts, concurrent copies and stale saves cannot overwri
   const draft=await s.openCurrencyDraft();
   const edited=currencyOrderInput({...draft.input,buyer:'Other'},draft.currency);
   await s.saveCurrencyDraft(draft.requestId,1,edited,0);
-  assert.equal(await s.copyOrderToDraft(id,1),false);
-  assert.equal((await s.openCurrencyDraft()).input.buyer,'Other');
+  const copies=await Promise.all([s.copyOrderToDraft(id,1),s.copyOrderToDraft(id,1)]);
+  assert.equal(new Set([...copies,draft.requestId]).size,3);
+  assert.equal((await s.openCurrencyDraft(draft.requestId)).input.buyer,'Other');
   await s.discardDraft(draft.requestId);
-  const blank=await s.openCurrencyDraft();
-  assert.deepEqual(await Promise.all([s.copyOrderToDraft(id,1),s.copyOrderToDraft(id,1)]),[true,false]);
-  assert.equal(await s.saveCurrencyDraft(blank.requestId,1,edited,0),false);
-  assert.equal((await s.openCurrencyDraft()).input.buyer,'合成買家 Buyer');
+  assert.equal(await s.saveCurrencyDraft(draft.requestId,2,edited,1),false);
+  for(const key of copies) assert.equal((await s.openCurrencyDraft(key)).input.buyer,'合成買家 Buyer');
 });
 
 test('[150 A2] stale, removed and financially inconsistent orders cannot start drafts',async t=>{
@@ -107,7 +106,7 @@ test('[150 A2] stale, removed and financially inconsistent orders cannot start d
 
 test('[150 A2] failed draft write rolls back with original request intact',async t=>{
   const f=await setup(t),s=f.store,id=await order(f),blank=await s.openCurrencyDraft();
-  f.db.exec("CREATE TEMP TRIGGER stop_copy AFTER UPDATE ON drafts BEGIN SELECT RAISE(ABORT,'injected'); END");
+  f.db.exec("CREATE TEMP TRIGGER stop_copy AFTER INSERT ON drafts BEGIN SELECT RAISE(ABORT,'injected'); END");
   await assert.rejects(s.copyOrderToDraft(id,1),/injected/);
   assert.equal((await s.openCurrencyDraft()).requestId,blank.requestId);
   assert.equal((await s.getCurrencyHome()).quota.used,1);

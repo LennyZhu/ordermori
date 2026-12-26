@@ -9,12 +9,12 @@ import { CUSTOMER_MIGRATION, validateCustomer } from './customers.ts';
 import type { Customer, CustomerInput } from './customers.ts';
 import { eligibleCancellation, REMOVAL_MIGRATION, visibleOrder } from './cancelledOrders.ts';
 import { ARRIVAL_MIGRATION } from './arrivalMigration.ts';
-import { currencyOrderToInput, currencyOrderInput, assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
+import { currencyOrderToInput, currencyOrderInput, assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, untouchedDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
 import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail, CurrencyHomeData } from '../domain/currencyOrder.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
 import { moneyFromMinor } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
-import { MIGRATIONS, SCHEMA_VERSION } from './migrations.ts';
+import { MIGRATIONS, MULTI_DRAFT_MIGRATION, SCHEMA_VERSION } from './migrations.ts';
 import { CNY_MIGRATION } from './cnyMigration.ts';
 import { FINANCIAL_LOCK_MIGRATION } from './financialLockMigration.ts';
 import { arrivalItems, arrivalStatuses, conflict, hasManagement, initializeItems, insertLine, reconcileItems, settings, validInternalNote } from './orderManagement.ts';
@@ -181,7 +181,12 @@ export class OrderStore {
         }
         if(activeVersion===CREDIT_MIGRATION.version) {
           await this.db.exec(COST_MIGRATION.sql);
+          activeVersion=COST_MIGRATION.version;
           await this.db.exec(`PRAGMA user_version=${COST_MIGRATION.version}`);
+        }
+        if(activeVersion===COST_MIGRATION.version) {
+          await this.db.exec(MULTI_DRAFT_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${MULTI_DRAFT_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -270,8 +275,8 @@ export class OrderStore {
     });
   }
   private async customerInUse(id:string,shop:string) {
-    const draft=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE shop_id=? AND is_active=1',[shop]);
-    if (draft && this.currencyDraftRow(draft).customerId===id) return true;
+    if (await this.db.first(`SELECT 1 FROM drafts WHERE shop_id=? AND is_active=1
+      AND json_extract(payload,'$.customerId')=? LIMIT 1`,[shop,id])) return true;
     if (await this.db.first('SELECT 1 FROM prepayment_accounts WHERE shop_id=? AND customer_id=? LIMIT 1',[shop,id])) return true;
     // Removed orders still own their historical links.
     return !!await this.db.first('SELECT 1 FROM order_customers WHERE shop_id=? AND customer_id=? LIMIT 1',[shop,id]);
@@ -403,11 +408,29 @@ export class OrderStore {
     }
     return {...envelope,requestId:row.request_id,shopId:row.shop_id,editSeq:row.edit_seq};
   }
-  async openCurrencyDraft():Promise<CurrencyDraft & { usesDefault: boolean; customer?:Customer }> {
+  async listDrafts() {
+    return this.enqueue(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const rows=await this.db.all<DraftRow & {updated_at:string}>(
+        'SELECT * FROM drafts WHERE shop_id=? AND is_active=1 ORDER BY updated_at DESC,id DESC',[shop]);
+      return rows.flatMap(row=>{
+        const draft=this.currencyDraftRow(row);
+        const {input,requestId,editSeq,currency}=draft;
+        if(untouchedDraft(draft,editSeq)) return [];
+        return [{requestId,editSeq,currency,buyer:input.buyer.trim(),item:input.items.find(i=>i.name.trim())?.name,
+          count:input.items.length,updatedAt:row.updated_at}];
+      });
+    });
+  }
+  // null starts a new draft. Legacy callers without a target resume the latest.
+  async openCurrencyDraft(target?:string|null):Promise<CurrencyDraft & { usesDefault: boolean; customer?:Customer }> {
     return this.enqueue(()=>this.atomic(async()=>{
-      const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1');
+      const state=await this.state();
+      const row=target===null ? null : target===undefined
+        ? await this.db.first<DraftRow>('SELECT * FROM drafts WHERE shop_id=? AND is_active=1 ORDER BY updated_at DESC,id DESC LIMIT 1',[state.active_shop_id])
+        : await this.db.first<DraftRow>('SELECT * FROM drafts WHERE shop_id=? AND is_active=1 AND request_id=?',[state.active_shop_id,target]);
+      if(typeof target==='string' && !row) throw new DomainError('draft','草稿已轉換或關閉，請返回訂單列表。');
       if(row) {
-        if(row.shop_id!==state.active_shop_id) throw currencyError();
         for(const [id,review] of this.linkReviews) if('requestId' in review.target && review.target.requestId===row.request_id) this.linkReviews.delete(id);
         const draft=this.currencyDraftRow(row);
         const customer=draft.customerId ? await this.ownedCustomer(draft.customerId,row.shop_id) : undefined;
@@ -425,47 +448,34 @@ export class OrderStore {
   }
   private async insertActiveDraft(shopId:string,envelope:CurrencyDraftEnvelope) {
     const requestId=this.newId();
-    await this.db.run(`INSERT INTO drafts(id,shop_id,request_id,edit_seq,payload,is_active,updated_at) VALUES(1,?,?,0,?,1,?)
+    await this.db.run(`INSERT INTO drafts(id,shop_id,request_id,edit_seq,payload,is_active,updated_at) VALUES((SELECT id FROM drafts WHERE is_active=0 LIMIT 1),?,?,0,?,1,?)
       ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,request_id=excluded.request_id,edit_seq=0,payload=excluded.payload,is_active=1,updated_at=excluded.updated_at`,
       [shopId,requestId,JSON.stringify(envelope),this.now()]);
     return requestId;
   }
   async copyOrderToDraft(id:string,revision:number) {
-    return this.enqueue(async()=>{
-      const copied=await this.atomic(async()=>{
-        const order=await this.ownedOrder(id);
-        if(order.revision!==revision) conflict();
-        await assertOrderEvidence(this.db,order);
-        const {currency,minorUnitDigits}=currencyContext(order);
-        const active=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1');
-        if(active) {
-          if(active.shop_id!==order.shop_id) throw currencyError();
-          const draft=this.currencyDraftRow(active);
-          // Only an untouched blank draft (possibly with a shop default) is disposable.
-          if(draft.editSeq!==0 || draft.customerId || draft.input.paymentChosen || draft.input.payment?.kind==='payment_link' ||
-            !pristineCurrencyDraft({...draft,input:{...draft.input,payment:null}})) return false;
-        }
-        const linked=await this.db.first<{customer_id:string}>('SELECT customer_id FROM order_customers WHERE order_id=? AND shop_id=?',[id,order.shop_id]);
-        if(linked) await this.ownedCustomer(linked.customer_id,order.shop_id);
-        const items=await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position',[id,order.shop_id]);
-        const input=currencyOrderToInput({order:{...order,currency,minor_unit_digits:minorUnitDigits},items,payment:null});
-        input.note='';
-        input.items=input.items.map(item=>({...item,id:this.newId()}));
-        const value=currencyOrderInput(input,currency);
-        const totals=evaluateCurrencyOrder(value);
-        if(totals.total!==order.total_cents || totals.subtotal!==order.subtotal_cents ||
-          totals.items.some((item,i)=>item.lineTotal!==items[i].line_total_cents)) throw currencyError();
-        await this.insertActiveDraft(order.shop_id,{...value,customerId:linked?.customer_id});
-        return true;
-      });
-      if(copied) this.emit();
-      return copied;
+    return this.manage(async()=>{
+      const order=await this.ownedOrder(id);
+      if(order.revision!==revision) conflict();
+      await assertOrderEvidence(this.db,order);
+      const {currency,minorUnitDigits}=currencyContext(order);
+      const linked=await this.db.first<{customer_id:string}>('SELECT customer_id FROM order_customers WHERE order_id=? AND shop_id=?',[id,order.shop_id]);
+      if(linked) await this.ownedCustomer(linked.customer_id,order.shop_id);
+      const items=await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position',[id,order.shop_id]);
+      const input=currencyOrderToInput({order:{...order,currency,minor_unit_digits:minorUnitDigits},items,payment:null});
+      input.note='';
+      input.items=input.items.map(item=>({...item,id:this.newId()}));
+      const value=currencyOrderInput(input,currency);
+      const totals=evaluateCurrencyOrder(value);
+      if(totals.total!==order.total_cents || totals.subtotal!==order.subtotal_cents ||
+        totals.items.some((item,i)=>item.lineTotal!==items[i].line_total_cents)) throw currencyError();
+      return this.insertActiveDraft(order.shop_id,{...value,customerId:linked?.customer_id});
     });
   }
   async saveCurrencyDraft(requestId:string,editSeq:number,value:CurrencyDraftEnvelope,expectedEditSeq?:number) {
     const serialized=JSON.stringify(value);
     return this.enqueue(()=>this.atomic(async()=>{
-      const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
+      const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
       if(!Number.isSafeInteger(editSeq) || editSeq<0) throw currencyError();
       if(!row || row.edit_seq>editSeq) return false;
       if(expectedEditSeq!==undefined && (row.edit_seq!==expectedEditSeq || editSeq<=expectedEditSeq)) return false;
@@ -476,7 +486,7 @@ export class OrderStore {
         const method=await this.linkMethod();
         if(!method || method.methodId!==next.input.payment.methodId || method.revision<next.input.payment.revision) throw currencyError();
       }
-      await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1',[JSON.stringify(next),editSeq,this.now()]);
+      await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE request_id=?',[JSON.stringify(next),editSeq,this.now(),requestId]);
       this.emit();return true;
     }));
   }
@@ -486,7 +496,7 @@ export class OrderStore {
     const result=await this.enqueue(async()=>{
       const updated=await this.atomic(async()=>{
         const state=await this.state();
-        const row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
+        const row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
         if(!row || row.edit_seq!==expectedEditSeq || !Number.isSafeInteger(expectedEditSeq+1)) throw currencyError();
         const before=this.currencyDraftRow(row);
         if(before.currency!==captured.currency || before.minorUnitDigits!==captured.minorUnitDigits || currency===before.currency) throw currencyError();
@@ -496,7 +506,7 @@ export class OrderStore {
           await this.ownedCustomer(linkedId,state.active_shop_id);
           next.customerId=linkedId;
         }
-        await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1',[JSON.stringify(next),editSeq,this.now()]);
+        await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE request_id=?',[JSON.stringify(next),editSeq,this.now(),requestId]);
         return {...next,requestId,shopId:state.active_shop_id,editSeq};
       });
       // Revoke after a successful commit while the Store still owns the queue.
@@ -507,13 +517,13 @@ export class OrderStore {
   }
   async addCurrencyProduct(requestId:string,editSeq:number,productId:string,productRevision:number,rowId:string):Promise<CurrencyDraft> {
     return this.enqueue(()=>this.atomic(async()=>{
-      const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
+      const state=await this.state(),row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE is_active=1 AND request_id=? AND shop_id=?',[requestId,state.active_shop_id]);
       if(!row || row.edit_seq!==editSeq) throw currencyError();
       const draft=this.currencyDraftRow(row),product=await this.db.first<CatalogProduct>('SELECT * FROM catalog_products WHERE id=? AND shop_id=?',[productId,state.active_shop_id]);
       if(!product || product.revision!==productRevision) throw currencyError();
       const next:CurrencyDraftEnvelope={customerId:draft.customerId,version:3,currency:draft.currency,minorUnitDigits:draft.minorUnitDigits,
         input:appendCurrencyCatalogProduct(draft.input,product,rowId,draft.currency)};
-      await this.db.run('UPDATE drafts SET payload=?,edit_seq=edit_seq+1,updated_at=? WHERE id=1',[JSON.stringify(next),this.now()]);
+      await this.db.run('UPDATE drafts SET payload=?,edit_seq=edit_seq+1,updated_at=? WHERE request_id=?',[JSON.stringify(next),this.now(),requestId]);
       this.emit();return {...next,requestId,shopId:state.active_shop_id,editSeq:editSeq+1};
     }));
   }
@@ -648,7 +658,7 @@ export class OrderStore {
       if (order.revision !== target.revision || protection === 'inconsistent' || !editable(order, protection)) throw linkError();
       return { shopId: state.active_shop_id, requestId: order.creation_request_id, key: `order:${order.id}:${order.revision}`, editSeq: null, ...currencyContext(order) };
     }
-    const draft = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND shop_id=? AND request_id=?', [state.active_shop_id, target.requestId]);
+    const draft = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE is_active=1 AND shop_id=? AND request_id=?', [state.active_shop_id, target.requestId]);
     if (!draft) throw linkError();
     const {currency,minorUnitDigits}=this.currencyDraftRow(draft);
     return { shopId: state.active_shop_id, requestId: draft.request_id, key: `draft:${draft.request_id}`, editSeq: draft.edit_seq, currency, minorUnitDigits };
@@ -919,7 +929,7 @@ export class OrderStore {
         COALESCE(SUM(CASE WHEN order_status='active' AND payment_status='paid' AND fulfillment_status='pending' THEN 1 ELSE 0 END),0) AS fulfillment
         FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')}`, [state.active_shop_id]);
       return { orders, unpaid: counts!.unpaid, fulfillment: counts!.fulfillment, createdCount: state.created_count, quota: { ...quota, canCreate: this.entitlements.current().unlimited && !quota.clockRollback || quota.canCreate },
-        hasDraft: !!await this.db.first('SELECT id FROM drafts WHERE id=1 AND is_active=1 AND shop_id=?', [state.active_shop_id]),
+        hasDraft: !!await this.db.first('SELECT id FROM drafts WHERE is_active=1 AND shop_id=? ORDER BY updated_at DESC,id DESC LIMIT 1', [state.active_shop_id]),
         shop: (await this.db.first<Shop>('SELECT * FROM shops WHERE id=?', [state.active_shop_id]))! };
     });
   }
@@ -929,7 +939,7 @@ export class OrderStore {
   async getCurrencyDraftInput():Promise<CurrencyDraftEnvelope['input']|null> {
     return this.enqueue(async()=>{
       const state=await this.state();
-      const row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND shop_id=?',[state.active_shop_id]);
+      const row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE is_active=1 AND shop_id=? ORDER BY updated_at DESC,id DESC LIMIT 1',[state.active_shop_id]);
       return row?this.currencyDraftRow(row).input:null;
     });
   }
@@ -937,7 +947,7 @@ export class OrderStore {
   async getDraftInput(): Promise<DataDraft['input'] | null> {
     return this.enqueue(async () => {
       const state = await this.state();
-      const row = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND shop_id=?', [state.active_shop_id]);
+      const row = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE is_active=1 AND shop_id=? ORDER BY updated_at DESC,id DESC LIMIT 1', [state.active_shop_id]);
       if (!row) return null;
       const parsed = JSON.parse(row.payload) as { version: number; input: OrderInput };
       if(parsed.version!==3) assertLegacyCurrency(parsed.input);
@@ -957,7 +967,7 @@ export class OrderStore {
   async openDataDraft(): Promise<DataDraft> {
     return this.enqueue(async () => this.atomic(async () => {
       const state = await this.state();
-      const row = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1');
+      const row = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE is_active=1 AND shop_id=? ORDER BY updated_at DESC,id DESC LIMIT 1',[state.active_shop_id]);
       if (row) {
         if (row.shop_id !== state.active_shop_id) throw new DomainError('shop', '草稿店舖歸屬不一致。');
         for (const [id, review] of this.linkReviews) if ('requestId' in review.target && review.target.requestId === row.request_id) this.linkReviews.delete(id);
@@ -978,7 +988,7 @@ export class OrderStore {
       const defaultRow = await this.db.first<PaymentRow>('SELECT m.* FROM payment_methods m JOIN shop_payment_defaults d ON d.method_id=m.id AND d.shop_id=m.shop_id WHERE m.shop_id=?', [state.active_shop_id]);
       const defaultChoice = defaultRow ? await this.paymentChoice(this.paymentFromRow(defaultRow)) : null;
       draft.input.payment = defaultChoice?.status === 'ready' ? defaultChoice.snapshot : null;
-      await this.db.run(`INSERT INTO drafts(id,shop_id,request_id,edit_seq,payload,is_active,updated_at) VALUES(1,?,?,0,?,1,?)
+      await this.db.run(`INSERT INTO drafts(id,shop_id,request_id,edit_seq,payload,is_active,updated_at) VALUES((SELECT id FROM drafts WHERE is_active=0 LIMIT 1),?,?,0,?,1,?)
         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,request_id=excluded.request_id,edit_seq=0,payload=excluded.payload,is_active=1,updated_at=excluded.updated_at`,
       [draft.shopId, draft.requestId, JSON.stringify({ version: 1, input: draft.input }), this.now()]);
       this.emit(); return draft;
@@ -992,7 +1002,7 @@ export class OrderStore {
       const row=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE request_id=?',[requestId]);
       const envelope=row && JSON.parse(row.payload).version===3 ? this.currencyDraftRow(row) : null;
       if(envelope) assertHkdRecord({currency:envelope.currency,minor_unit_digits:envelope.minorUnitDigits});
-      const result = await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1 AND request_id=? AND shop_id=? AND is_active=1 AND edit_seq<=?',
+      const result = await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE request_id=? AND shop_id=? AND is_active=1 AND edit_seq<=?',
         [JSON.stringify(envelope ? {version:3,currency:envelope.currency,minorUnitDigits:envelope.minorUnitDigits,input} : { version: 1, input }), editSeq, this.now(), requestId, state.active_shop_id, editSeq]);
       if (result.changes) this.emit();
       return result.changes > 0;
@@ -1010,15 +1020,18 @@ export class OrderStore {
         const method = await this.linkMethod();
         if (!method || method.methodId !== captured.payment.methodId || method.revision < captured.payment.revision) throw linkError();
       }
-      const result = await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE id=1 AND request_id=? AND shop_id=? AND is_active=1 AND edit_seq<=?',
+      const result = await this.db.run('UPDATE drafts SET payload=?,edit_seq=?,updated_at=? WHERE request_id=? AND shop_id=? AND is_active=1 AND edit_seq<=?',
         [JSON.stringify(envelope ? {version:3,currency:envelope.currency,minorUnitDigits:envelope.minorUnitDigits,input:captured} : { version: 2, input: captured }), editSeq, this.now(), requestId, state.active_shop_id, editSeq]);
       if (result.changes) this.emit();
       return result.changes > 0;
     });
   }
-  async discardDraft(requestId: string) {
-    return this.enqueue(async () => {
-      await this.db.run('UPDATE drafts SET is_active=0 WHERE id=1 AND request_id=?', [requestId]); this.emit();
+  async discardDraft(requestId:string,expectedEditSeq?:number) {
+    return this.manage(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const result=await this.db.run(`UPDATE drafts SET is_active=0 WHERE request_id=? AND shop_id=? AND is_active=1
+        AND edit_seq=COALESCE(?,edit_seq)`,[requestId,shop,expectedEditSeq??null]);
+      if(!result.changes && expectedEditSeq!==undefined) conflict();
     });
   }
   private async manage<T>(work: () => Promise<T>) {
@@ -1220,7 +1233,7 @@ export class OrderStore {
           }
           return existing.id;
         }
-        const active = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1 AND request_id=? AND shop_id=?', [requestId, state.active_shop_id]);
+        const active = await this.db.first<DraftRow>('SELECT * FROM drafts WHERE is_active=1 AND request_id=? AND shop_id=?', [requestId, state.active_shop_id]);
         if (!active) throw new DomainError('draft', '草稿已轉換或關閉，請返回訂單列表。');
         if (await this.db.first('SELECT request_id FROM quota_events WHERE request_id=?', [requestId])) throw new DomainError('request_created', '這份草稿已曾建立正式訂單；還原不會重發建立次數，請另開新草稿。');
         if(currencyInput && expectedDraftEditSeq!==undefined && active.edit_seq!==expectedDraftEditSeq) throw currencyError();
@@ -1272,7 +1285,7 @@ export class OrderStore {
           if(credit.amount===values.total) await this.applyStatus({...order,prepaid_minor:credit.amount},'mark_paid','預付款抵扣');
         }
         await this.db.run('UPDATE app_state SET created_count=created_count+1,order_number_seq=? WHERE id=1', [ordinal]);
-        await this.db.run('UPDATE drafts SET is_active=0 WHERE id=1 AND request_id=?', [requestId]);
+        await this.db.run('UPDATE drafts SET is_active=0 WHERE request_id=?', [requestId]);
         this.entitlements.assertCurrent(grant);
         return orderId;
       });

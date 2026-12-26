@@ -1,3 +1,4 @@
+import { untouchedDraft } from '../domain/currencyOrder.ts';
 import type { BackupData, Row } from './data.ts';
 import type { PaymentLinkSha256 } from '../domain/paymentLink.ts';
 import { failBackup } from './archive.ts';
@@ -7,6 +8,7 @@ export interface ManagementImpact {
   readonly arrivals: Counts;
   readonly notes: Counts;
   readonly settings: Counts;
+  readonly drafts?: number;
   readonly costs?: number;
   readonly customers?: number;
   readonly cancellations?: number;
@@ -77,8 +79,14 @@ export function managementImpact(local: BackupData, incoming: BackupData): Manag
       if(!next || Object.keys(row).some(k=>row[k]!==next[k])) costOrders.add(String(row.order_id));
     }
   }
-  const total = costOrders.size + affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
-  return Object.freeze({ arrivals,notes,settings,...(costOrders.size?{costs:costOrders.size}:{}),...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
+  const incomingDrafts=new Map(incoming.drafts.filter(d=>d.is_active).map(d=>[d.request_id,d]));
+  const drafts=local.drafts.filter(d=>{
+    if(!d.is_active || untouchedDraft(JSON.parse(String(d.payload)),Number(d.edit_seq))) return false;
+    const next=incomingDrafts.get(d.request_id);
+    return !next || next.shop_id!==d.shop_id || next.edit_seq!==d.edit_seq || next.payload!==d.payload;
+  }).length;
+  const total = drafts + costOrders.size + affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
+  return Object.freeze({ arrivals,notes,settings,...(drafts?{drafts}:{}),...(costOrders.size?{costs:costOrders.size}:{}),...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
 }
 
 // Bind both complete validated snapshots, including unchanged records. Keep the

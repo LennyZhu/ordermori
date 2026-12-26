@@ -63,7 +63,7 @@ test('[SQLite] empty initialization installs v12, all constraints, indexes and d
   const f = await fixture();
   try {
     await f.store.initialize();
-    assert.equal(await checkSchema(f.adapter, reference), 21);
+    assert.equal(await checkSchema(f.adapter, reference), 22);
     assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.equal(f.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     const names = schema(f.db).filter(row => row.type === 'trigger').map(row => row.name);
@@ -81,7 +81,7 @@ for (const version of [10, 11]) {
       await f.store.changeStatus(id, 2, 'correct_payment', 'Synthetic correction');
       const before = dataRows(f.db), assetSchema = schema(f.db).filter(row => row.tbl_name === 'payment_assets');
       await f.store.initialize(); await f.store.initialize();
-      assert.equal(await checkSchema(f.adapter, reference), 21);
+      assert.equal(await checkSchema(f.adapter, reference), 22);
       assertLegacyValues(dataRows(f.db), before);
       if (version === 11) assert.deepEqual(schema(f.db).filter(row => row.tbl_name === 'payment_assets'), assetSchema);
       const detail = await f.store.getOrder(id);
@@ -497,7 +497,7 @@ test('[SQLite backup] link orders charge the same Free quota and restoring an ea
 });
 test('[SQLite] unsupported schema is rejected and the previous release has a v11 maximum in its committed source',async()=>{
   const f=await fixture();try{
-    f.db.exec('PRAGMA user_version=22');await assert.rejects(checkSchema(f.adapter,reference),{code:'backup'});
+    f.db.exec('PRAGMA user_version=23');await assert.rejects(checkSchema(f.adapter,reference),{code:'backup'});
     f.db.exec('PRAGMA query_only=OFF');
     await assert.rejects(f.store.initialize(),{code:'version'});
     const released=execFileSync('git',['show','v1.1.0:src/data/migrations.ts'],{encoding:'utf8'});
@@ -562,4 +562,24 @@ test('[PayPal] store rejects wrong recipient source, shop, host and reused amoun
   const {confirmationToken}=await s.confirmPaymentLinkReview(review.reviewId);
   await assert.rejects(s.createCurrencyOrder(d.requestId,value,{paymentLinkConfirmationToken:confirmationToken}));
   assert.equal((await s.getCurrencyHome()).quota.used,0);
+});
+
+test('[150 A3] identical PayPal drafts cannot share a payment confirmation',async t=>{
+  const f=await fixture(22),s=f.store;
+  t.after(f.close);
+  const a=await s.openCurrencyDraft(null),b=await s.openCurrencyDraft(null);
+  const payment={...paypalSelection(a.shopId),paymentUrl:'https://paypal.me/Example/24.68HKD'};
+  const value=currencyOrderInput(input(payment),'HKD');
+  for(const draft of [a,b]) {
+    assert.ok(await s.saveCurrencyDraft(draft.requestId,1,currencyOrderInput(draftFromEditor(value.input),'HKD'),0));
+  }
+  assert.ok(!JSON.stringify(await s.listDrafts()).includes(payment.paymentUrl));
+  const review=await s.prepareCurrencyPaymentLinkReview({requestId:b.requestId},value);
+  const {confirmationToken}=await s.confirmPaymentLinkReview(review.reviewId);
+  await assert.rejects(s.createCurrencyOrder(a.requestId,value,{paymentLinkConfirmationToken:confirmationToken}));
+  assert.equal((await s.getQuota()).used,0);
+  const fresh=await s.prepareCurrencyPaymentLinkReview({requestId:b.requestId},value);
+  const token=await s.confirmPaymentLinkReview(fresh.reviewId);
+  await s.createCurrencyOrder(b.requestId,value,{paymentLinkConfirmationToken:token.confirmationToken});
+  assert.deepEqual((await s.listDrafts()).map(row=>row.requestId),[a.requestId]);
 });

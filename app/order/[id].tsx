@@ -66,11 +66,8 @@ export default function OrderDetailScreen() {
     if(lock.current) return;
     lock.current=true; setBusy(true);
     try {
-      if(await store.copyOrderToDraft(id,revision)) router.push('/order/new');
-      else Alert.alert(tr('已有未完成的草稿'),tr('原有草稿已保留。請先儲存或捨棄草稿，再複製訂單。'),[
-        {text:tr('取消'),style:'cancel'},
-        {text:tr('繼續草稿'),onPress:()=>router.push('/order/new')},
-      ]);
+      const draftId=await store.copyOrderToDraft(id,revision);
+      router.push({pathname:'/order/new',params:{draftId}});
     } catch(cause) {
       Alert.alert(tr('未能複製訂單'),trMessage(errorMessage(cause)));
     } finally { lock.current=false; setBusy(false); }

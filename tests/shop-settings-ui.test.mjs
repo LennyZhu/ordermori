@@ -823,7 +823,7 @@ test('[150] preference failures do not block orders or repeat the guide in sessi
   await translations('zh-HK');
 });
 
-test('[150 A2] detail action opens a fresh draft once and offers to resume on conflict',async t=>{
+test('[150 A2] detail action opens a fresh draft once per tap and keeps concurrent drafts',async t=>{
   const f=await fixture(),s=f.store,id=await order(f),alerts=[];
   t.after(()=>f.db.close());
   await translations('zh-HK');
@@ -832,14 +832,41 @@ test('[150 A2] detail action opens a fresh draft once and offers to resume on co
   render(); await s.getShopArrivalSettings(); await settle();
   const action=title(render(),'複製訂單');
   await Promise.all([action.props.onPress(),action.props.onPress()]);
-  assert.deepEqual(screen.paths,['/order/new']);
+  assert.equal(screen.paths.length,1);
   await translations('en');
   await title(render(),'Duplicate order').props.onPress();
-  const [label,,buttons]=alerts.pop();
-  assert.equal(label,'You have an unfinished draft');
-  assert.ok(buttons.some(b=>b.style==='cancel'));
-  assert.equal(screen.paths.length,1);
-  buttons.find(b=>b.text==='Continue draft').onPress();
+  assert.equal(alerts.length,0);
   assert.equal(screen.paths.length,2);
+  assert.equal(new Set(screen.paths.map(p=>p.params.draftId)).size,2);
+  for(const path of screen.paths) {
+    assert.equal(path.pathname,'/order/new');
+    assert.equal((await s.openCurrencyDraft(path.params.draftId)).input.buyer,'合成買家 Buyer');
+  }
+  await translations('zh-HK');
+});
+
+test('[150 A3] bilingual home opens a specific draft and confirms individual discard',async t=>{
+  const f=await fixture(),s=f.store,alerts=[],changes={version:0};
+  t.after(()=>f.db.close());
+  const id=await order(f);
+  const first=await s.copyOrderToDraft(id,1);
+  const second=await s.copyOrderToDraft(id,1);
+  await translations('zh-HK');
+  const screen=ui({store:s,alerts,changes,pro:{hasPro:false}});
+  const render=screen.mount(screen.load('app/(tabs)/index.tsx').default);
+  render(); await s.listDrafts(); await settle();
+  const header=()=>find(render(),n=>n.type==='FlatList').props.ListHeaderComponent;
+  button(header(),'草稿（2）').props.onPress();
+  await translations('en');
+  assert.ok(button(header(),'Drafts (2)'));
+  const list=elements(render()).filter(n=>n.type==='FlatList')[1].props;
+  const row=key=>list.renderItem({item:list.data.find(d=>d.requestId===key)});
+  find(row(second),n=>n.props.accessibilityLabel).props.onPress();
+  const buttons=alerts.pop()[2];
+  assert.ok(buttons.some(b=>b.style==='cancel'));
+  buttons.find(b=>b.style==='destructive').onPress();
+  assert.deepEqual((await s.listDrafts()).map(d=>d.requestId),[first]);
+  button(row(first),'Buyer').props.onPress();
+  assert.equal(screen.paths[0].params.draftId,first);
   await translations('zh-HK');
 });

@@ -5,7 +5,7 @@ import type { ArrivalSummary } from '../../src/data/orderManagement';
 import { t, tr, trMessage } from "../../src/i18n";
 import { useLanguage } from "../../src/i18n/react";
 import { useEffect, useMemo, useState } from 'react';
-import { ActionSheetIOS, ActivityIndicator, Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActionSheetIOS, ActivityIndicator, Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -18,7 +18,6 @@ import { ErrorNotice, color, dateText, s, statusText } from '../../src/ui/common
 import { ActionButton, CompactField, OrderStates, SectionHeading, TextAction, e } from '../../src/ui/editorial';
 import type { CurrencyHomeData } from '../../src/domain/currencyOrder';
 import { orderMoney } from '../../src/ui/currencyPresentation';
-import { hasDraftInput } from '../../src/ui/home';
 
 const filters: Filter[] = ['all', 'unpaid', 'fulfillment', 'completed', 'refunded', 'cancelled'];
 export default function OrdersScreen() {
@@ -35,7 +34,8 @@ export default function OrdersScreen() {
   const [summaries, setSummaries] = useState<Map<string,ArrivalSummary> | null>(null);
   const [arrivalFilter,setArrivalFilter] = useState<ArrivalFilter>('all');
   const [summaryError,setSummaryError] = useState('');
-  const [resumeDraft, setResumeDraft] = useState(false);
+  const [drafts,setDrafts]=useState<Awaited<ReturnType<typeof store.listDrafts>>>([]);
+  const [draftsOpen,setDraftsOpen]=useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -47,13 +47,31 @@ export default function OrdersScreen() {
   }, [store,version,retry]);
   useEffect(() => {
     let active = true;
-    Promise.all([store.getCurrencyHome(search, filter), store.getCurrencyDraftInput()]).then(([value, input]) => {
-      if (active) { setData(value); setResumeDraft(hasDraftInput(input)); setError(''); }
+    store.getCurrencyHome(search, filter).then(value => {
+      if (active) { setData(value); setError(''); }
     })
       .catch((cause: unknown) => { if (active) setError(errorMessage(cause)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [store, version, search, filter, retry]);
+  useEffect(()=>{
+    let active=true;
+    store.listDrafts().then(rows=>{
+      if(active) { setDrafts(rows); if(!rows.length) setDraftsOpen(false); }
+    }).catch((cause:unknown)=>{ if(active) Alert.alert(tr('草稿'),trMessage(errorMessage(cause))); });
+    return ()=>{active=false;};
+  },[store,version,retry]);
+  function discardDraft(draft:typeof drafts[number]) {
+    Alert.alert(tr('捨棄這份草稿？'),draft.buyer || draft.item || draft.currency,[
+      {text:tr('保留草稿'),style:'cancel'},
+      {text:tr('捨棄草稿'),style:'destructive',onPress:()=>{
+        store.discardDraft(draft.requestId,draft.editSeq).catch((cause:unknown)=>{
+          setRetry(n=>n+1);
+          Alert.alert(tr('草稿'),trMessage(errorMessage(cause)));
+        });
+      }},
+    ]);
+  }
   const visibleOrders = useMemo(() => {
     const orders = data?.orders ?? [];
     return summaries && arrivalFilter !== 'all'
@@ -70,12 +88,7 @@ export default function OrdersScreen() {
     if (!data) return;
     if (!data.quota.canCreate) {
       Alert.alert(tr(data.quota.clockRollback ? '請檢查裝置時間' : '本月免費額度已用完'), trMessage(data.quota.clockRollback ? QUOTA_CLOCK_ERROR : QUOTA_EXHAUSTED), [
-        { text: tr('取消'), style: 'cancel' }, ...(!data.quota.clockRollback ? [{ text: tr('了解 OrderMori Pro'), onPress: () => router.push('/shop/pro') }] : []), { text: tr('編輯草稿'), onPress: () => router.push('/order/new') },
-      ]); return;
-    }
-    if (resumeDraft) {
-      Alert.alert(tr("繼續未完成的訂單？"), tr("目前只保留一份草稿。可繼續填寫，或在草稿頁明確捨棄後重新開單。"), [
-        { text: tr("取消"), style: 'cancel' }, { text: tr("繼續草稿"), onPress: () => router.push('/order/new') },
+        { text: tr('取消'), style: 'cancel' }, ...(!data.quota.clockRollback ? [{ text: tr('了解 OrderMori Pro'), onPress: () => router.push('/shop/pro') }] : []), { text: tr('編輯草稿'), onPress: () => drafts.length ? setDraftsOpen(true) : router.push('/order/new') },
       ]); return;
     }
     router.push('/order/new');
@@ -125,8 +138,8 @@ export default function OrdersScreen() {
             <Text style={[e.actionText, { color: filter === value ? color.surface : color.muted }]}>{t(value)}</Text>
           </Pressable>)}
         </ScrollView>
-        {data && resumeDraft && <Pressable accessibilityRole="button" onPress={() => router.push('/order/new')} style={({ pressed }) => [h.draft, pressed && e.pressed]}>
-          <Ionicons name="document-text-outline" size={19} color={color.ink} /><View style={{ flex: 1 }}><Text style={e.fieldLabel}>{tr`繼續未完成的訂單`}</Text><Text style={e.caption}>{tr`已暫存 · 不佔 Free 額度`}</Text></View><Ionicons name="chevron-forward" size={15} color={color.muted} />
+        {drafts.length>0 && <Pressable accessibilityRole="button" onPress={() => setDraftsOpen(true)} style={({ pressed }) => [h.draft, pressed && e.pressed]}>
+          <Ionicons name="document-text-outline" size={19} color={color.ink} /><View style={{ flex: 1 }}><Text style={e.fieldLabel}>{tr`草稿（${drafts.length}）`}</Text><Text style={e.caption}>{tr`已暫存 · 不佔 Free 額度`}</Text></View><Ionicons name="chevron-forward" size={15} color={color.muted} />
         </Pressable>}
         {!!summaryError && <ErrorNotice message={trMessage(summaryError)} retry={()=>setRetry(v=>v+1)} />}
         {!!error && <ErrorNotice message={trMessage(error) + (data ? tr(" 以下可能為上次讀取的資料。") : '')} retry={() => setRetry((v) => v + 1)} />}
@@ -155,6 +168,29 @@ export default function OrdersScreen() {
           <Text style={e.caption}>{tr`點按右上方「新增訂單」開始。`}</Text>}
       </View>}
     />
+    <Modal visible={draftsOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={()=>setDraftsOpen(false)}>
+      <SafeAreaView style={s.page} accessibilityViewIsModal>
+        <View style={{paddingHorizontal:18,paddingVertical:8}}>
+          <SectionHeading title={tr`草稿（${drafts.length}）`} right={<TextAction title={tr('關閉')} onPress={()=>setDraftsOpen(false)} />} />
+        </View>
+        <FlatList data={drafts} keyExtractor={row=>row.requestId} contentContainerStyle={{paddingHorizontal:16,paddingBottom:20,gap:8}}
+          renderItem={({item})=><View style={h.draft}>
+            <Pressable accessibilityRole="button" style={({pressed})=>[{flex:1,gap:4,minHeight:44},pressed&&e.pressed]}
+              onPress={()=>{
+                setDraftsOpen(false);
+                router.push({pathname:'/order/new',params:{draftId:item.requestId}});
+              }}>
+              <Text style={e.fieldLabel} numberOfLines={1}>{item.buyer || tr('未填寫買家')}</Text>
+              <Text style={e.caption} numberOfLines={1}>{item.currency} · {tr`${item.count} 個品項`}{item.item ? ' · '+item.item : ''}</Text>
+              <Text style={e.caption}>{dateText(item.updatedAt)}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={tr('捨棄草稿')} onPress={()=>discardDraft(item)}
+              style={{width:44,minHeight:44,alignItems:'center',justifyContent:'center'}}>
+              <Ionicons name="trash-outline" size={19} color={color.muted} />
+            </Pressable>
+          </View>} />
+      </SafeAreaView>
+    </Modal>
   </SafeAreaView>;
 }
 

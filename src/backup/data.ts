@@ -80,7 +80,7 @@ export async function checkSchema(db: DatabasePort, reference: () => Promise<{ d
   // references. Do not blanket-ignore sqlite_* or arbitrary SQL-NULL objects.
   const actual = await schemaObjects(db);
   // v17 adds one index. v18 adds two tables, three autoindexes and a lookup index.
-  const objectLimit = version >= COST_MIGRATION.version ? 143 : version >= 20 ? 138 : version >= PREPAYMENT_MIGRATION.version ? 115 : version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
+  const objectLimit = version >= 22 ? 144 : version >= COST_MIGRATION.version ? 143 : version >= 20 ? 138 : version >= PREPAYMENT_MIGRATION.version ? 115 : version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
   if (actual.length > objectLimit || actual.some(o => o.sql !== null && o.sql.length > 30000)) {
     diagnose?.(schemaDiagnostic(version,'limits',[{type:'database',name:'sqlite_master',tbl_name:'',rule:'schema_limit',reason:'Schema object count or SQL length exceeds the limit.'}]));
     failBackup('備份資料庫結構不支援。');
@@ -383,7 +383,13 @@ function validateStructure(data: BackupData): BackupSummary {
     if (!asset || asset.shop_id !== payment.shopId || asset.kind !== payment.kind) failBackup('備份收款快照不一致。');
   }
   for (const row of [...data.payment_methods, ...data.order_payment_snapshots]) if (row.kind !== 'payment_link') checkPaymentAsset(paymentPayload(row));
+  const usedRequests=new Set(data.orders.map(o=>o.creation_request_id));
+  const draftRequests=new Set<unknown>();
   for (const row of data.drafts) {
+    if(typeof row.request_id!=='string' || !row.request_id.trim() || draftRequests.has(row.request_id) ||
+       (row.is_active && usedRequests.has(row.request_id)) || !Number.isSafeInteger(row.edit_seq) || Number(row.edit_seq)<0)
+      failBackup('備份草稿格式不支援。');
+    draftRequests.add(row.request_id);
     const draft = JSON.parse(String(row.payload));
     if (draft.version===3) {
       const {customerId}=captureCurrencyDraft(draft,String(row.shop_id));

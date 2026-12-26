@@ -16,6 +16,7 @@ function impactMessage({impact}: BackupPreview) {
   if (!impact?.total) return '';
   const {arrivals,notes,settings} = impact;
   return [
+    ...(impact.drafts ? [tr`將取代或移除 ${impact.drafts} 份草稿。`] : []),
     ...(impact.costs ? [tr`將取代或移除 ${impact.costs} 張訂單的成本資料。`] : []),
     ...(impact.customers ? [tr`將取代或移除 ${impact.customers} 位客戶的資料或訂單關聯。`] : []),
     ...(impact.cancellations ? [tr`有 ${impact.cancellations} 張訂單的恢復或移除紀錄不同。還原後，訂單可能重新出現、隱藏或回到取消狀態。`] : []),

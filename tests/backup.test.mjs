@@ -1,3 +1,4 @@
+import { reviewRestore } from '../src/backup/restoreReview.ts';
 import { assertLegacyValues } from './helpers/v13-legacy.mjs';
 import test from 'node:test';
 import { Buffer } from 'node:buffer';
@@ -25,6 +26,12 @@ import { fixture as schemaFixture, order as historicalOrder } from './helpers/no
 const port=db=>({exec:async sql=>db.exec(sql),run:async(sql,p=[])=>db.prepare(sql).run(...p),first:async(sql,p=[])=>db.prepare(sql).get(...p)??null,all:async(sql,p=[])=>db.prepare(sql).all(...p)});
 const reference=async()=>{const db=new DatabaseSync(':memory:');return {db:port(db),close:async()=>db.close()};};
 const hash=b=>createHash('sha256').update(b).digest('hex');
+// These fixtures keep unfinished drafts. Confirm their replacement explicitly.
+async function restoreWithDraftReview(db,data,generation,id,date,afterRows) {
+  const review=await reviewRestore(await readBackupData(db),data,hash);
+  assert.equal(review.impact.total,review.impact.drafts??0);
+  return replaceData(db,data,generation,id,date,afterRows,hash,{review,confirmed:true});
+}
 const now='2026-10-29T00:00:00.000Z';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
 function syntheticPng(width,height) {
@@ -77,7 +84,7 @@ test('complete archive round-trip uses real WAL backup, all business rows, immut
     for(const record of parsed.files){assert.equal(hash(out[record.path]),record.sha256);assert.equal(out[record.path].length,record.size);}
     const generation=randomUUID(),mediaDir=join(target.dir,'restored',generation);
     for(const r of refs){const p=join(mediaDir,r.path);mkdirSync(dirname(p),{recursive:true});writeFileSync(p,out[`media/${r.path}`]);}
-    await target.store.maintenance(db=>replaceData(db,data,generation,randomUUID(),now));
+    await target.store.maintenance(db=>restoreWithDraftReview(db,data,generation,randomUUID(),now));
     const restored=await readBackupData(target.adapter);
     for(const table of TABLES.filter(t=>!['app_state','backup_state','restore_receipts'].includes(t)))assert.deepEqual(restored[table],data[table],table);
     assert.equal(restored.app_state[0].created_count,3);assert.equal(restored.backup_state[0].media_generation,generation);
@@ -92,7 +99,7 @@ test('restore lower or higher usage retains max, local profile, sequence and coh
   for(const [localCount,backupCount] of [[9,0],[9,2],[2,9]]){
     const a=await fixture(localCount,false),b=await fixture(backupCount,false);try{
       const data=await readBackupData(b.adapter),profile=(await readBackupData(a.adapter)).app_state[0].profile_id;
-      for(let i=0;i<2;i++)await a.store.maintenance(db=>replaceData(db,data,randomUUID(),randomUUID(),now));
+      for(let i=0;i<2;i++)await a.store.maintenance(db=>restoreWithDraftReview(db,data,randomUUID(),randomUUID(),now));
       const restored=await readBackupData(a.adapter);assert.equal(restored.app_state[0].created_count,Math.max(localCount,backupCount));assert.equal(restored.app_state[0].profile_id,profile);
       assert.equal(restored.creation_ledger.length,backupCount);assert.equal(restored.restore_receipts.length,2);assert.equal(restored.orders.length,backupCount);
       const d=await a.store.openDraft();await a.store.createOrder(d.requestId,{...d.input,buyer:'synthetic after restore',items:[{id:randomUUID(),name:'合成',price:'1.00',quantity:'1'}]});
@@ -105,7 +112,7 @@ test('failure after all row writes rolls back rows, media pointer, counters AND 
   const a=await fixture(2,false),b=await fixture(1,false);try{
     const before=await readBackupData(a.adapter),data=await readBackupData(b.adapter);
     const triggerBefore=a.db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY name").all();
-    await assert.rejects(a.store.maintenance(db=>replaceData(db,data,randomUUID(),randomUUID(),now,async()=>{throw Error('synthetic mid-restore failure');})));
+    await assert.rejects(a.store.maintenance(db=>restoreWithDraftReview(db,data,randomUUID(),randomUUID(),now,async()=>{throw Error('synthetic mid-restore failure');})));
     assert.deepEqual(await readBackupData(a.adapter),before);assert.deepEqual(a.db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY name").all(),triggerBefore);
     const order=before.orders[0];await a.store.changeStatus(order.id,1,'mark_paid','synthetic');
     assert.throws(()=>a.db.prepare('UPDATE orders SET total_cents=1 WHERE id=?').run(order.id));
@@ -274,7 +281,7 @@ for (const version of [10, 11]) {
         const restoredPng = join(target.dir, 'restored', retryGeneration, noticePath);
         mkdirSync(dirname(restoredPng), { recursive: true });
         writeFileSync(restoredPng, good.png);
-        await target.store.maintenance(db => replaceData(db, trusted, retryGeneration, randomUUID(), now));
+        await target.store.maintenance(db => restoreWithDraftReview(db, trusted, retryGeneration, randomUUID(), now));
         const restored = await target.store.getOrder(id);
         assert.equal(restored.order.financial_locked_at, valid.orders[0].financial_locked_at);
         assert.deepEqual((await readBackupData(target.adapter)).order_payment_snapshots, trusted.order_payment_snapshots);
@@ -476,7 +483,7 @@ test('a lost COMMIT acknowledgement is resolved from the committed root; complet
   const a=await fixture(2,false),b=await fixture(1,false);try{
     const data=await readBackupData(b.adapter),generation=randomUUID();
     const adapter={...a.adapter,exec:async sql=>{await a.adapter.exec(sql);if(sql==='COMMIT')throw Error('synthetic lost acknowledgement');}};
-    await replaceData(adapter,data,generation,randomUUID(),now);
+    await restoreWithDraftReview(adapter,data,generation,randomUUID(),now);
     const reopened=new DatabaseSync(a.path);try{const restored=await readBackupData(port(reopened));assert.equal(restored.backup_state[0].media_generation,generation);assert.equal(restored.orders.length,1);assert.equal(restored.app_state[0].created_count,2);}finally{reopened.close();}
   }finally{a.cleanup();b.cleanup();}
 });
@@ -488,11 +495,11 @@ test('a retired store cannot write to the old connection after restoration',asyn
 test('restoring independent previously-restored profiles uses the new baseline instead of summing unrelated ledger sequences',async()=>{
   const a=await fixture(4,false),b=await fixture(2,false),c=await fixture(1,false);try{
     const seed=await readBackupData(c.adapter);
-    await a.store.maintenance(db=>replaceData(db,seed,randomUUID(),randomUUID(),now));
-    await b.store.maintenance(db=>replaceData(db,seed,randomUUID(),randomUUID(),now));
+    await a.store.maintenance(db=>restoreWithDraftReview(db,seed,randomUUID(),randomUUID(),now));
+    await b.store.maintenance(db=>restoreWithDraftReview(db,seed,randomUUID(),randomUUID(),now));
     const draft=await b.store.openDraft();await b.store.createOrder(draft.requestId,{...draft.input,buyer:'synthetic independent profile',items:[{id:randomUUID(),name:'合成',price:'1.00',quantity:'1'}]});
     const incoming=await readBackupData(b.adapter);assert.equal(incoming.app_state[0].created_count,3);
-    await a.store.maintenance(db=>replaceData(db,incoming,randomUUID(),randomUUID(),now));
+    await a.store.maintenance(db=>restoreWithDraftReview(db,incoming,randomUUID(),randomUUID(),now));
     const restored=await readBackupData(a.adapter);assert.equal(restored.app_state[0].created_count,4);
     assert.equal(restored.creation_ledger.length,2);assert.equal(restored.restore_receipts.length,3);
   }finally{a.cleanup();b.cleanup();c.cleanup();}
@@ -510,7 +517,7 @@ test('an over-limit valid archive restores all history but grants no Pro or addi
     b.db.prepare('INSERT INTO creation_ledger(event_id,order_id,allocated_number,created_at) VALUES(?,?,?,?)').run(randomUUID(),order.id,ordinal,now);
     }
     b.db.exec('UPDATE app_state SET created_count=16,order_number_seq=16');
-    const data=await readBackupData(b.adapter);await a.store.maintenance(db=>replaceData(db,data,randomUUID(),randomUUID(),now));
+    const data=await readBackupData(b.adapter);await a.store.maintenance(db=>restoreWithDraftReview(db,data,randomUUID(),randomUUID(),now));
     const restored=await readBackupData(a.adapter);assert.equal(restored.orders.length,16);assert.equal(restored.app_state[0].created_count,16);
     const draft=await a.store.openDraft();await assert.rejects(a.store.createOrder(draft.requestId,{...draft.input,buyer:'synthetic',items:[{id:randomUUID(),name:'合成',price:'1.00',quantity:'1'}]}),e=>e.code==='quota');
     assert.equal((await readBackupData(a.adapter)).orders.length,16);

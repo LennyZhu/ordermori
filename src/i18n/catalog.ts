@@ -2,8 +2,10 @@
 export const catalog = [
   {id:'duplicateOrder',zh:'複製訂單',en:'Duplicate order'},
   {id:'duplicateFailed',zh:'未能複製訂單',en:'Could not duplicate order'},
-  {id:'duplicateOccupied',zh:'已有未完成的草稿',en:'You have an unfinished draft'},
-  {id:'duplicateResume',zh:'原有草稿已保留。請先儲存或捨棄草稿，再複製訂單。',en:'Your draft is safe. Save it as an order or discard it before duplicating this order.'},
+  {id:'draftCount',zh:'草稿（%{v0}）',en:'Drafts (%{v0})'},
+  {id:'draftBuyerMissing',zh:'未填寫買家',en:'No buyer yet'},
+  {id:'draftItemCount',zh:'%{v0} 個品項',en:'Items: %{v0}'},
+  {id:'draftImpact',zh:'將取代或移除 %{v0} 份草稿。',en:'Drafts to replace or remove: %{v0}'},
   {"id": "newsTitle", "zh": "新功能介紹", "en": "What’s New"},
   {"id": "newsSkip", "zh": "略過", "en": "Skip"},
   {"id": "newsStart", "zh": "開始使用", "en": "Get started"},
@@ -431,11 +433,6 @@ export const catalog = [
     "id": "m0011",
     "zh": "繼續未完成的訂單？",
     "en": "Continue your draft?"
-  },
-  {
-    "id": "m0012",
-    "zh": "目前只保留一份草稿。可繼續填寫，或在草稿頁明確捨棄後重新開單。",
-    "en": "One draft is currently kept. Continue it, or explicitly discard it on the draft screen before starting again."
   },
   {
     "id": "m0013",

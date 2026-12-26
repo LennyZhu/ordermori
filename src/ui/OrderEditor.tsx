@@ -41,7 +41,8 @@ function itemAmount(item: FormItem,currency:CurrencyCode) {
   catch { return tr("待完善金額"); }
 }
 
-export function OrderEditor({ orderId }: { orderId?: string }) {
+export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:string|null }) {
+  const initialDraft=useRef(draftId);
   useLanguage();
   const { store } = useApp(); const router = useRouter(); const insets = useSafeAreaInsets();
   const { width, fontScale } = useWindowDimensions();
@@ -133,6 +134,11 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
   },[store,isNew]);
   useEffect(() => {
     alive.current = true; let active = true;
+    // Only an editor opened via New can release its own untouched placeholder.
+    const releaseBlank=(id:string)=>{
+      if(initialDraft.current===null && !sequence.current && !saving.current && !closed.current)
+        void store.discardDraft(id,0).catch(()=>{ /* A newer write wins. */ });
+    };
     (async () => {
       if (orderId) {
         const [detail,snapshot] = await Promise.all([store.getCurrencyOrder(orderId),store.getOrderArrivals(orderId)]);
@@ -143,17 +149,16 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         if (!editable(detail.order, detail.financialState)) throw new DomainError('locked', '此訂單金額及對外資料已鎖定，請返回詳情。');
         if (active) { revision.current = detail.order.revision; storedPayment.current = detail.payment; actualCurrency.current=detail.order.currency;setCurrency(detail.order.currency);current.current = currencyOrderToInput(detail); setForm(current.current); setError(''); }
       } else {
-        const draft = await store.openCurrencyDraft();
-        if (active) {
-          setBalance(null);setCreditText('');customer.current=draft.customer??null;
-          request.current = draft.requestId; sequence.current = draft.editSeq; writtenSeq.current=draft.editSeq;
-          actualCurrency.current=draft.currency;setCurrency(draft.currency);setUsesDefault(draft.usesDefault);
-          storedPayment.current = null;
-          current.current = editorFromDraft(draft.input); setForm(current.current); setDraftStatus('草稿已儲存在此 iPhone'); setError('');
-        }
+        const draft = await store.openCurrencyDraft(request.current || initialDraft.current);
+        if (!active) { releaseBlank(draft.requestId); return; }
+        setBalance(null);setCreditText('');customer.current=draft.customer??null;
+        request.current = draft.requestId; sequence.current = draft.editSeq; writtenSeq.current=draft.editSeq;
+        actualCurrency.current=draft.currency;setCurrency(draft.currency);setUsesDefault(draft.usesDefault);
+        storedPayment.current = null;
+        current.current = editorFromDraft(draft.input); setForm(current.current); setDraftStatus('草稿已儲存在此 iPhone'); setError('');
       }
     })().catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
-    return () => { active = false; alive.current = false; };
+    return () => { active = false; alive.current = false; if(request.current) releaseBlank(request.current); };
   }, [store, orderId, retry]);
   useFocusEffect(useCallback(() => () => {
     reviewAttempt.current++; review.invalidate('idle');
@@ -377,7 +382,7 @@ export function OrderEditor({ orderId }: { orderId?: string }) {
         if(saving.current || closed.current)return;
         reviewAttempt.current++; review.invalidate('idle');
         closed.current = true; clearTimer(); setBusy(true);
-        store.discardDraft(request.current).then(() => { if (router.canGoBack()) router.back(); else router.replace('/'); })
+        draftWrites.current.then(()=>store.discardDraft(request.current,writtenSeq.current)).then(() => { if (router.canGoBack()) router.back(); else router.replace('/'); })
           .catch((cause: unknown) => { closed.current = false; setError(errorMessage(cause)); setBusy(false); });
       },
     }]);
