@@ -9,7 +9,7 @@ import { CUSTOMER_MIGRATION, validateCustomer } from './customers.ts';
 import type { Customer, CustomerInput } from './customers.ts';
 import { eligibleCancellation, REMOVAL_MIGRATION, visibleOrder } from './cancelledOrders.ts';
 import { ARRIVAL_MIGRATION } from './arrivalMigration.ts';
-import { assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
+import { currencyOrderToInput, currencyOrderInput, assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
 import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail, CurrencyHomeData } from '../domain/currencyOrder.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
 import { moneyFromMinor } from '../domain/staged/money.ts';
@@ -419,11 +419,48 @@ export class OrderStore {
       const choice=defaultRow && paymentSupportsCurrency(defaultRow.kind,currency)?await this.paymentChoice(this.paymentFromRow(defaultRow)):null;
       input.payment=choice?.status==='ready'?choice.snapshot:null;
       const envelope:CurrencyDraftEnvelope={version:3,currency,minorUnitDigits:moneyFromMinor(currency,0).minorUnitDigits,input};
-      const requestId=this.newId();
-      await this.db.run(`INSERT INTO drafts(id,shop_id,request_id,edit_seq,payload,is_active,updated_at) VALUES(1,?,?,0,?,1,?)
-        ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,request_id=excluded.request_id,edit_seq=0,payload=excluded.payload,is_active=1,updated_at=excluded.updated_at`,[state.active_shop_id,requestId,JSON.stringify(envelope),this.now()]);
+      const requestId=await this.insertActiveDraft(state.active_shop_id,envelope);
       this.emit();return {...envelope,requestId,shopId:state.active_shop_id,editSeq:0,usesDefault:true};
     }));
+  }
+  private async insertActiveDraft(shopId:string,envelope:CurrencyDraftEnvelope) {
+    const requestId=this.newId();
+    await this.db.run(`INSERT INTO drafts(id,shop_id,request_id,edit_seq,payload,is_active,updated_at) VALUES(1,?,?,0,?,1,?)
+      ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,request_id=excluded.request_id,edit_seq=0,payload=excluded.payload,is_active=1,updated_at=excluded.updated_at`,
+      [shopId,requestId,JSON.stringify(envelope),this.now()]);
+    return requestId;
+  }
+  async copyOrderToDraft(id:string,revision:number) {
+    return this.enqueue(async()=>{
+      const copied=await this.atomic(async()=>{
+        const order=await this.ownedOrder(id);
+        if(order.revision!==revision) conflict();
+        await assertOrderEvidence(this.db,order);
+        const {currency,minorUnitDigits}=currencyContext(order);
+        const active=await this.db.first<DraftRow>('SELECT * FROM drafts WHERE id=1 AND is_active=1');
+        if(active) {
+          if(active.shop_id!==order.shop_id) throw currencyError();
+          const draft=this.currencyDraftRow(active);
+          // Only an untouched blank draft (possibly with a shop default) is disposable.
+          if(draft.editSeq!==0 || draft.customerId || draft.input.paymentChosen || draft.input.payment?.kind==='payment_link' ||
+            !pristineCurrencyDraft({...draft,input:{...draft.input,payment:null}})) return false;
+        }
+        const linked=await this.db.first<{customer_id:string}>('SELECT customer_id FROM order_customers WHERE order_id=? AND shop_id=?',[id,order.shop_id]);
+        if(linked) await this.ownedCustomer(linked.customer_id,order.shop_id);
+        const items=await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position',[id,order.shop_id]);
+        const input=currencyOrderToInput({order:{...order,currency,minor_unit_digits:minorUnitDigits},items,payment:null});
+        input.note='';
+        input.items=input.items.map(item=>({...item,id:this.newId()}));
+        const value=currencyOrderInput(input,currency);
+        const totals=evaluateCurrencyOrder(value);
+        if(totals.total!==order.total_cents || totals.subtotal!==order.subtotal_cents ||
+          totals.items.some((item,i)=>item.lineTotal!==items[i].line_total_cents)) throw currencyError();
+        await this.insertActiveDraft(order.shop_id,{...value,customerId:linked?.customer_id});
+        return true;
+      });
+      if(copied) this.emit();
+      return copied;
+    });
   }
   async saveCurrencyDraft(requestId:string,editSeq:number,value:CurrencyDraftEnvelope,expectedEditSeq?:number) {
     const serialized=JSON.stringify(value);

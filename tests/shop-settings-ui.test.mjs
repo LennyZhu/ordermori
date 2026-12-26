@@ -822,3 +822,24 @@ test('[150] preference failures do not block orders or repeat the guide in sessi
   assert.equal(remount(),null);
   await translations('zh-HK');
 });
+
+test('[150 A2] detail action opens a fresh draft once and offers to resume on conflict',async t=>{
+  const f=await fixture(),s=f.store,id=await order(f),alerts=[];
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  const screen=ui({store:s,orderId:id,alerts,changes:{version:0}});
+  const render=screen.mount(screen.load('app/order/[id].tsx').default);
+  render(); await s.getShopArrivalSettings(); await settle();
+  const action=title(render(),'複製訂單');
+  await Promise.all([action.props.onPress(),action.props.onPress()]);
+  assert.deepEqual(screen.paths,['/order/new']);
+  await translations('en');
+  await title(render(),'Duplicate order').props.onPress();
+  const [label,,buttons]=alerts.pop();
+  assert.equal(label,'You have an unfinished draft');
+  assert.ok(buttons.some(b=>b.style==='cancel'));
+  assert.equal(screen.paths.length,1);
+  buttons.find(b=>b.text==='Continue draft').onPress();
+  assert.equal(screen.paths.length,2);
+  await translations('zh-HK');
+});

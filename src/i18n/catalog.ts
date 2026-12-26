@@ -1,5 +1,9 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {id:'duplicateOrder',zh:'複製訂單',en:'Duplicate order'},
+  {id:'duplicateFailed',zh:'未能複製訂單',en:'Could not duplicate order'},
+  {id:'duplicateOccupied',zh:'已有未完成的草稿',en:'You have an unfinished draft'},
+  {id:'duplicateResume',zh:'原有草稿已保留。請先儲存或捨棄草稿，再複製訂單。',en:'Your draft is safe. Save it as an order or discard it before duplicating this order.'},
   {"id": "newsTitle", "zh": "新功能介紹", "en": "What’s New"},
   {"id": "newsSkip", "zh": "略過", "en": "Skip"},
   {"id": "newsStart", "zh": "開始使用", "en": "Get started"},

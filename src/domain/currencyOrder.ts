@@ -132,7 +132,7 @@ export function evaluateCurrencyOrder(value: CurrencyOrderInput, strict = true) 
 export function currencyOrderInput<T extends CurrencyDraftEnvelope['input']>(input:T,currency:CurrencyCode):Omit<CurrencyOrderInput,'input'> & {input:T} {
   return {version:3,currency,minorUnitDigits:getCurrencyDefinition(currency).minorUnitDigits,input};
 }
-export function currencyOrderToInput(detail:CurrencyOrderDetail):OrderWriteInput {
+export function currencyOrderToInput(detail:Pick<CurrencyOrderDetail,'order'|'items'|'payment'>):OrderWriteInput {
   const order=detail.order,{currency}=currencyContext(order);
   const decimal=(minor:number)=>moneyInputText(moneyFromMinor(currency,minor));
   return {buyer:order.buyer_identifier,shipping:order.shipping_method,shippingFee:decimal(order.shipping_cents),

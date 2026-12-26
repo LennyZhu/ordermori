@@ -3,7 +3,7 @@ import { InternalNote, useArrivalControls } from '../../src/ui/OrderManagement';
 import { tr, trMessage } from "../../src/i18n";
 import { useLanguage } from "../../src/i18n/react";
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -62,6 +62,19 @@ export default function OrderDetailScreen() {
     store.getCurrencyOrder(id).then((detail) => { if (active) { setData(detail); setError(''); } }).catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; };
   }, [store, version, id, retry]);
+  async function copyOrder(revision:number) {
+    if(lock.current) return;
+    lock.current=true; setBusy(true);
+    try {
+      if(await store.copyOrderToDraft(id,revision)) router.push('/order/new');
+      else Alert.alert(tr('已有未完成的草稿'),tr('原有草稿已保留。請先儲存或捨棄草稿，再複製訂單。'),[
+        {text:tr('取消'),style:'cancel'},
+        {text:tr('繼續草稿'),onPress:()=>router.push('/order/new')},
+      ]);
+    } catch(cause) {
+      Alert.alert(tr('未能複製訂單'),trMessage(errorMessage(cause)));
+    } finally { lock.current=false; setBusy(false); }
+  }
   async function confirm() {
     if (!pending || pending.order.id!==id || lock.current) return;
     lock.current = true; setBusy(true); setOperationError('');
@@ -100,7 +113,11 @@ export default function OrderDetailScreen() {
           </View>
           <View style={{ gap: 2, maxWidth: '100%' }}><Text style={e.caption}>{order.prepaid_minor?tr('訂單總額'):tr`應付總額`}</Text><Text style={[e.numeric, d.summaryAmount]}>{orderMoney(order.total_cents,order.currency)}</Text></View>
         </View>
-        <OrderStates order={order} />
+        <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
+          <OrderStates order={order} />
+          {!inconsistent && management.evidenceValid && !error &&
+            <TextAction title={tr('複製訂單')} icon="copy-outline" disabled={busy} onPress={()=>copyOrder(order.revision)} />}
+        </View>
         {(inconsistent || order.financial_locked_at) && <View style={[e.row, { alignItems: 'flex-start' }]}>
           <Ionicons name="lock-closed-outline" size={14} color={color.muted} />
           <Text style={[e.caption, { flex: 1 }]}>{inconsistent ? tr(financialProtectionMessage) : tr("曾確認付款，金額及對外資料已永久鎖定。")}</Text>

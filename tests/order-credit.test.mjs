@@ -202,3 +202,24 @@ test('[A3] preview repair refuses unknown guards and rolls back interrupted DDL'
   await assert.rejects(store.initialize(),{code:'data'});
   assert.deepEqual(schema(),damaged);
 });
+
+test('[150 A2] copying a credited order never reuses its payment link, confirmation or balance debit',async t=>{
+  const {s,value,d,account,create}=await setup(t,'HKD',21);
+  const method=await s.savePaymentLinkMethod({serviceName:'Example',accountName:'',confirmed:true},null);
+  value.input.payment={...paymentLinkSnapshotOfMethod(method),paymentUrl:'https://checkout.example.invalid/private'};
+  const review=await s.prepareCurrencyPaymentLinkReview({requestId:d.requestId},value,4000);
+  const {confirmationToken}=await s.confirmPaymentLinkReview(review.reviewId);
+  const id=await create(4000,{},confirmationToken);
+  const before=await account(),notice=await s.getPaymentRequest(id);
+  assert.equal(await s.copyOrderToDraft(id,1),true);
+  const draft=await s.openCurrencyDraft();
+  assert.equal(draft.input.payment,null);
+  assert.doesNotMatch(JSON.stringify(draft.input),/checkout.example.invalid/);
+  const next=await s.createCurrencyOrder(draft.requestId,currencyOrderInput(draft.input,draft.currency));
+  const detail=await s.getCurrencyOrder(next);
+  assert.equal(detail.order.total_cents,10000);
+  assert.equal(detail.order.prepaid_minor??0,0);
+  assert.equal(detail.payment,null);
+  assert.deepEqual(await account(),before);
+  assert.deepEqual(await s.getPaymentRequest(id),notice);
+});
