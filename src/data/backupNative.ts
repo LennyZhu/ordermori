@@ -31,6 +31,7 @@ function businessCounts(data:BackupData) {
     entries:data.prepayment_entries.length+data.order_credit_events.length,
     applications:data.order_credit_events.filter(e=>e.kind==='apply').length,
     costs:data.order_costs.length,
+    logistics:data.order_logistics.filter(r=>r.tracking||r.carrier||r.address||r.recipient||r.phone).length,
   });
 }
 export interface BackupPreview {

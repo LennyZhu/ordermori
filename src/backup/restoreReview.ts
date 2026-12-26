@@ -1,3 +1,4 @@
+import { logisticsKeys } from '../data/logistics.ts';
 import { untouchedDraft } from '../domain/currencyOrder.ts';
 import type { BackupData, Row } from './data.ts';
 import type { PaymentLinkSha256 } from '../domain/paymentLink.ts';
@@ -8,6 +9,7 @@ export interface ManagementImpact {
   readonly arrivals: Counts;
   readonly notes: Counts;
   readonly settings: Counts;
+  readonly logistics?: number;
   readonly drafts?: number;
   readonly costs?: number;
   readonly customers?: number;
@@ -85,8 +87,15 @@ export function managementImpact(local: BackupData, incoming: BackupData): Manag
     const next=incomingDrafts.get(d.request_id);
     return !next || next.shop_id!==d.shop_id || next.edit_seq!==d.edit_seq || next.payload!==d.payload;
   }).length;
-  const total = drafts + costOrders.size + affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
-  return Object.freeze({ arrivals,notes,settings,...(drafts?{drafts}:{}),...(costOrders.size?{costs:costOrders.size}:{}),...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
+  const shipments=new Map(incoming.order_logistics.map(row=>[row.order_id,row]));
+  const logistics=local.order_logistics.filter(row=>{
+    const next=shipments.get(row.order_id);
+    // Also warn when an older backup would bring back cleared personal details.
+    return logisticsKeys.some(k=>row[k] || next?.[k]) && (!next || next.shop_id!==row.shop_id ||
+      next.revision!==row.revision || logisticsKeys.some(k=>next[k]!==row[k]));
+  }).length;
+  const total = logistics + drafts + costOrders.size + affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
+  return Object.freeze({ arrivals,notes,settings,...(logistics?{logistics}:{}),...(drafts?{drafts}:{}),...(costOrders.size?{costs:costOrders.size}:{}),...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
 }
 
 // Bind both complete validated snapshots, including unchanged records. Keep the

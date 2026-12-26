@@ -140,7 +140,7 @@ test('[B4-R1 production restore] two omission restores with restarts retain the 
   assert.deepEqual(await readBackupData(f.app.adapter), before);
 });
 
-test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v22 tombstone ZIP', async t => {
+test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a fresh import of a v23 tombstone ZIP', async t => {
   const f = await setup(t), fresh = await setup(t);
   const omitted = await f.save();
   const id = await order(f.app), older = await f.save();
@@ -150,7 +150,7 @@ test('[B4-R1 production restore] old payer snapshots cannot be resurrected on a 
   const tombstoneZip = await f.save();
   const manifest = JSON.parse(Buffer.from(unzipSync(readFileSync(tombstoneZip))['manifest.json']).toString());
   assert.equal(manifest.version, 1);
-  assert.equal(manifest.schemaVersion, 22);
+  assert.equal(manifest.schemaVersion, 23);
   await fresh.restore(tombstoneZip);
   await fresh.restart();
   assert.equal((await read(fresh.app)).orders.length, 0);
@@ -263,7 +263,7 @@ for (const version of [10, 11, 12, 13, 14, 15]) {
     await target.restore(archive);
     await target.restart();
     const after = await read(target.app);
-    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 22);
+    assert.equal(target.app.db.prepare('PRAGMA user_version').get().user_version, 23);
     assert.deepEqual(after.order_item_arrivals, []);
     assert.deepEqual(after.financial_locks.map(lock => lock.order_id), [id]);
     assert.equal((await target.app.store.getOrder(plain)).financialState, 'never_paid');
@@ -314,7 +314,7 @@ test('[B4-R1 SQLite] v14 backfills corrected and refunded orders with all five c
   assert.deepEqual(business, before);
   assert.equal(locks.length, 5);
   assert.equal(events.length, 14);
-  assert.equal(await checkSchema(f.app.adapter, reference), 22);
+  assert.equal(await checkSchema(f.app.adapter, reference), 23);
 });
 
 for (const point of ['backfill', 'version']) {
@@ -428,7 +428,7 @@ test('[B4-R1 production restore] self-consistent v14 archives with altered money
   }
 });
 
-test('[B4-R1 production restore] v22 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
+test('[B4-R1 production restore] v23 ZIP with hash-valid but inconsistent ledger is rejected during inspection', async t => {
   const f = await setup(t), target = await setup(t);
   const id = await order(f.app);
   await f.app.store.changeStatus(id, 1, 'mark_paid', '');
@@ -550,7 +550,7 @@ test('[A1] Manifest v1 production ZIP restores disabled tracking, notes, PNG and
   const zip=await f.save();
   const manifest=JSON.parse(Buffer.from(unzipSync(readFileSync(zip))['manifest.json']).toString());
   assert.equal(manifest.version,1);
-  assert.equal(manifest.schemaVersion,22);
+  assert.equal(manifest.schemaVersion,23);
   await fresh.restore(zip);
   await fresh.restart();
   const expected=await read(f.app), actual=await read(fresh.app);
@@ -818,6 +818,7 @@ test('[A5] full ZIP and restart preserve five ledgers, cost reports, settlement 
     if(currency==='HKD') {
       linkId=id;
       await s.saveOrderInternalNote(id,1,0,'Private order note');
+      await s.saveOrderLogistics(id,1,0,{carrier:'SF',tracking:'Private tracking',address:'Private address',phone:'',recipient:''});
       const item=(await s.getOrderArrivals(id)).items[0];
       await s.setItemArrivalStatus({orderId:id,orderRevision:1,settingsRevision:1},item.id,1,'arrived');
       pngFile=await savePng(f,id);
@@ -838,16 +839,16 @@ test('[A5] full ZIP and restart preserve five ledgers, cost reports, settlement 
   const zip=await f.save(),before=await read(f.app);
   const preview=await target.preview(zip);
   assert.equal(preview.blockedReason,undefined);
-  assert.deepEqual({...preview.business},{customers:1,applications:5,entries:23,costs:5});
+  assert.deepEqual({...preview.business},{customers:1,applications:5,entries:23,costs:5,logistics:1});
   assert.doesNotMatch(JSON.stringify(preview),/Private|Original buyer|New name|test-token/);
   const manifest=JSON.parse(Buffer.from(unzipSync(readFileSync(zip))['manifest.json']).toString());
   assert.equal(manifest.version,1);
-  assert.equal(manifest.schemaVersion,22);
+  assert.equal(manifest.schemaVersion,23);
   assert.doesNotMatch(JSON.stringify(manifest),/Private|Original buyer|New name|test-token/);
   await target.native.backup.restoreBackup(target.app.store,preview);
   await target.restart();
   const restored=target.app.store,after=await read(target.app);
-  for(const table of ['orders','order_items','order_item_arrivals','order_internal_notes','shop_arrival_settings','customers','order_customers',
+  for(const table of ['orders','order_items','order_item_arrivals','order_internal_notes','order_logistics','shop_arrival_settings','customers','order_customers',
     'prepayment_accounts','prepayment_entries','order_credit_events','order_costs','order_item_costs','order_payment_snapshots',
     'notice_files','financial_locks','financial_lock_events','quota_events','status_history','drafts']) {
     assert.deepEqual(after[table],before[table],table);

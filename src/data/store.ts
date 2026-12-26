@@ -1,3 +1,5 @@
+import { LOGISTICS_MIGRATION, emptyLogistics, validLogistics, hasLogistics } from './logistics.ts';
+import type { LogisticsFields } from './logistics.ts';
 import type { BusinessRange } from '../domain/businessDates.ts';
 import { COST_MIGRATION, overview, readCosts, writeCosts } from './costs.ts';
 import type { CostInput } from './costs.ts';
@@ -186,7 +188,12 @@ export class OrderStore {
         }
         if(activeVersion===COST_MIGRATION.version) {
           await this.db.exec(MULTI_DRAFT_MIGRATION.sql);
+          activeVersion=MULTI_DRAFT_MIGRATION.version;
           await this.db.exec(`PRAGMA user_version=${MULTI_DRAFT_MIGRATION.version}`);
+        }
+        if(activeVersion===MULTI_DRAFT_MIGRATION.version) {
+          await this.db.exec(LOGISTICS_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${LOGISTICS_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -922,7 +929,13 @@ export class OrderStore {
       };
       if (!multi && await this.db.first(`SELECT id FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')} AND currency!='HKD' LIMIT 1`,[state.active_shop_id])) throw currencyUnavailable();
       const escaped = search.trim().replace(/[\\%_]/g, '\\$&');
-      const orders = await this.db.all<Order>(`SELECT * FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')} AND (${clauses[filter]}) AND (buyer_identifier LIKE ? ESCAPE '\\' OR order_number LIKE ? ESCAPE '\\') ORDER BY created_at DESC,order_number DESC`, [state.active_shop_id, `%${escaped}%`, `%${escaped}%`]);
+      const includeTracking=!!escaped && (await this.db.first<{user_version:number}>('PRAGMA user_version'))!.user_version>=LOGISTICS_MIGRATION.version;
+      const tracking=includeTracking ? `OR EXISTS (SELECT 1 FROM order_logistics l
+        WHERE l.order_id=orders.id AND l.shop_id=orders.shop_id AND instr(lower(l.tracking),lower(?))>0)` : '';
+      const orders = await this.db.all<Order>(`SELECT * FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')} AND (${clauses[filter]})
+        AND (buyer_identifier LIKE ? ESCAPE '\\' OR order_number LIKE ? ESCAPE '\\' ${tracking})
+        ORDER BY created_at DESC,order_number DESC`,
+        [state.active_shop_id, `%${escaped}%`, `%${escaped}%`, ...(includeTracking?[search.trim()]:[])]);
       if(!multi) orders.forEach(assertHkdRecord);
       const counts = await this.db.first<{ unpaid: number; fulfillment: number }>(`SELECT
         COALESCE(SUM(CASE WHEN order_status='active' AND payment_status='unpaid' AND fulfillment_status='pending' THEN 1 ELSE 0 END),0) AS unpaid,
@@ -1179,6 +1192,38 @@ export class OrderStore {
         [status,this.now(),itemId,order.id,order.shop_id,expectedRevision,itemId,order.id,order.shop_id]);
       if (result.changes !== 1) conflict();
       return arrivalItems(this.db,order);
+    });
+  }
+  private async logistics(order:Order) {
+    const row=await this.db.first<LogisticsFields & {revision:number}>(
+      'SELECT carrier,tracking,recipient,phone,address,revision FROM order_logistics WHERE order_id=? AND shop_id=?',
+      [order.id,order.shop_id]);
+    return {orderRevision:order.revision,...(row??{...emptyLogistics,revision:0})};
+  }
+  async getOrderLogistics(id:string) {
+    return this.enqueue(async()=>this.logistics(await this.ownedOrder(id)));
+  }
+  async saveOrderLogistics(id:string,orderRevision:number,revision:number,input:LogisticsFields) {
+    const fields={...input};
+    return this.manage(async()=>{
+      const order=await this.managementOrder(id,orderRevision);
+      if(!validLogistics(fields)) throw new DomainError('validation','請檢查物流資料的長度及格式。');
+      const previous=await this.logistics(order);
+      if(previous.revision!==revision) conflict();
+      // If delivery changed to pickup, allow removal of old private details only.
+      if(order.payment_status==='refunded' || (order.shipping_method==='pickup' && hasLogistics(fields)))
+        throw new DomainError('locked','目前無法編輯物流資料。');
+      if(!hasLogistics(fields) && !hasLogistics(previous)) return previous;
+      // Keep a revision even after clearing to reject stale editors.
+      const result=await this.db.run(`INSERT INTO order_logistics
+        (order_id,shop_id,carrier,tracking,recipient,phone,address,revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(order_id) DO UPDATE SET carrier=excluded.carrier,tracking=excluded.tracking,
+          recipient=excluded.recipient,phone=excluded.phone,address=excluded.address,
+          revision=excluded.revision,updated_at=excluded.updated_at
+        WHERE order_logistics.shop_id=excluded.shop_id AND order_logistics.revision=excluded.revision-1`,
+        [id,order.shop_id,fields.carrier,fields.tracking,fields.recipient,fields.phone,fields.address,revision+1,this.now()]);
+      if(result.changes!==1) conflict();
+      return this.logistics(order);
     });
   }
   private async internalNote(order: Order) {

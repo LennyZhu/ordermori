@@ -47,7 +47,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId, devicePreferenc
       compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ESNext, esModuleInterop: true },
     }).outputText);
     const exports = {};
-    runInNewContext(modules.get(file), { React, exports, setInterval:()=>0,clearInterval:()=>{}, require(name) {
+    runInNewContext(modules.get(file), { React, exports, setTimeout:()=>0,clearTimeout:()=>{},setInterval:()=>0,clearInterval:()=>{}, require(name) {
       if (Object.hasOwn(platform, name)) return platform[name];
       if (name.endsWith('/i18n')) return i18n;
       if (name.endsWith('/i18n/react')) return { devicePreferences, useLanguage: () => i18n.language, LanguageProvider: 'LanguageProvider' };
@@ -57,6 +57,8 @@ function ui({ store, pro, changes, alerts = [], backup, orderId, devicePreferenc
       if (name.endsWith('/proNative')) return { proEntitlements: changes?.entitlements };
       if (name.endsWith('/CurrencyChoices')) return {CurrencyChoices:'CurrencyChoices'};
       if (name.endsWith('/Customers')) return load('src/ui/Customers.tsx');
+      if (name.endsWith('/OrderLogistics')) return load('src/ui/OrderLogistics.tsx');
+      if (name.endsWith('/paymentClipboardNative')) return {loadNativeClipboardWriter:()=>async text=>{opened.push(text);return true;}};
       if (name.endsWith('/OrderCosts')) return load('src/ui/OrderCosts.tsx');
       if (name.endsWith('/OrderManagement')) return load('src/ui/OrderManagement.tsx');
       for (const component of ['OrderPaymentSection','ProductEditorModal','PaymentRequestActions']) {
@@ -868,5 +870,36 @@ test('[150 A3] bilingual home opens a specific draft and confirms individual dis
   assert.deepEqual((await s.listDrafts()).map(d=>d.requestId),[first]);
   button(row(first),'Buyer').props.onPress();
   assert.equal(screen.paths[0].params.draftId,first);
+  await translations('zh-HK');
+});
+
+test('[150 A4] shipping editor hides recipient by default, copies only tracking and confirms clearing',async t=>{
+  const f=await fixture(),s=f.store,alerts=[];
+  t.after(()=>f.db.close());
+  const id=await order(f);
+  await translations('zh-HK');
+  const screen=ui({store:s,alerts});
+  const render=screen.mount(screen.load('src/ui/OrderLogistics.tsx').OrderLogistics,{order:(await s.getOrder(id)).order,valid:true});
+  render();await settle();
+  const action=()=>find(render(),n=>n.type?.name==='SectionHeading').props.right.props;
+  assert.equal(action().title,'新增物流資料');
+  action().onPress();
+  const field=label=>find(render(),n=>n.props.label===label).props;
+  field('物流公司').onChangeText('SF');
+  field('運單號碼').onChangeText(' 00123 ');
+  field('收件地址').onChangeText('Private flat');
+  title(render(),'儲存物流資料').props.onPress();await settle();
+  assert.equal((await s.getOrderLogistics(id)).tracking,'00123');
+  assert.doesNotMatch(content(render()),/Private flat/);
+  title(render(),'查看收件資料').props.onPress();
+  assert.match(content(render()),/Private flat/);
+  await translations('en');
+  title(render(),'Copy tracking number').props.onPress();await settle();
+  assert.deepEqual(screen.opened,['00123']);
+  action().onPress();
+  title(render(),'Clear shipping details').props.onPress();
+  assert.equal((await s.getOrderLogistics(id)).address,'Private flat');
+  alerts.pop()[2].find(b=>b.style==='destructive').onPress();await settle();
+  assert.equal((await s.getOrderLogistics(id)).address,'');
   await translations('zh-HK');
 });

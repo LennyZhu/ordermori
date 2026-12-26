@@ -28,7 +28,7 @@ test('[150 A3] v21 upgrade preserves the exact draft and keeps the credit guard'
   const guard=trigger();
   await store.initialize();
   await store.initialize();
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version,22);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version,23);
   assert.deepEqual(trigger(),guard);
   assert.deepEqual(db.prepare('SELECT * FROM drafts').get(),before);
   const b=await start(store,'B');

@@ -16,6 +16,7 @@ function impactMessage({impact}: BackupPreview) {
   if (!impact?.total) return '';
   const {arrivals,notes,settings} = impact;
   return [
+    ...(impact.logistics ? [tr`將更改或移除 ${impact.logistics} 張訂單的物流資料，可能恢復已清空的內容。`] : []),
     ...(impact.drafts ? [tr`將取代或移除 ${impact.drafts} 份草稿。`] : []),
     ...(impact.costs ? [tr`將取代或移除 ${impact.costs} 張訂單的成本資料。`] : []),
     ...(impact.customers ? [tr`將取代或移除 ${impact.customers} 位客戶的資料或訂單關聯。`] : []),
@@ -46,7 +47,7 @@ export default function BackupScreen() {
     finally { lock.current = false; if (alive.current) setBusy(''); }
   }
   function build() {
-    Alert.alert(tr("建立未加密備份"), tr('備份未加密，包含客戶聯絡資料、內部備註、預付款流水、訂單成本、收款資料及可能含存取權杖的付款連結。請只儲存到可信位置，不要把完整備份傳給客人。'), [
+    Alert.alert(tr("建立未加密備份"), tr('備份未加密，包含客戶聯絡資料、收件地址、運單號碼、內部備註、預付款流水、訂單成本、收款資料及可能含存取權杖的付款連結。請只儲存到可信位置，不要把完整備份傳給客人。'), [
       { text:tr("取消"),style:'cancel' }, { text:tr("建立備份"),onPress:() => { void run("正在建立及核對備份…",async() => {
         const preview = await createBackup(store); await releaseBackup(createdRef.current); createdRef.current = preview;
         if (alive.current) { setCreated(preview); setLast(preview.createdAt); setMessage('備份已在本機建立並核對。請繼續儲存到「檔案」。'); }
@@ -67,9 +68,9 @@ export default function BackupScreen() {
   }
   return <SafeAreaView edges={['left','right','bottom']} style={s.page}><ScrollView contentContainerStyle={e.content}>
     <View style={{gap:8}}><View style={e.row}><Ionicons name="folder-open-outline" size={22} color={color.ink}/><Text style={e.sectionTitle}>{tr`把資料留在自己手上`}</Text></View>
-      <Text style={e.body}>{tr`完整備份包含店舖、訂單、客戶、預付款、成本、常用商品、草稿、收款原圖及本機付款通知。`}</Text>
+      <Text style={e.body}>{tr`完整備份包含店舖、訂單、客戶、預付款、成本、常用商品、草稿、物流資料、收款原圖及本機付款通知。`}</Text>
       <Text style={e.caption}>{tr`備份未加密，可能包含買家及收款資料。校驗可檢查損壞，不能證明來源可信。請只還原你信任的備份。`}</Text></View>
-    <Text style={e.caption}>{tr('備份未加密，包含客戶聯絡資料、內部備註、預付款流水、訂單成本、收款資料及可能含存取權杖的付款連結。請只儲存到可信位置，不要把完整備份傳給客人。')}</Text>
+    <Text style={e.caption}>{tr('備份未加密，包含客戶聯絡資料、收件地址、運單號碼、內部備註、預付款流水、訂單成本、收款資料及可能含存取權杖的付款連結。請只儲存到可信位置，不要把完整備份傳給客人。')}</Text>
     <View style={{gap:10}}><ActionButton title={tr("建立備份")} icon="archive-outline" busy={!!busy && busy.startsWith('正在建立')} disabled={!!busy} onPress={build}/>
       <ActionButton title={tr("從備份還原")} icon="document-outline" secondary disabled={!!busy} onPress={() => { void run("正在只讀檢查備份…",async() => {
         const preview=await chooseBackup(store);
@@ -105,6 +106,7 @@ function Summary({preview}:{preview:BackupPreview}) {
       <AmountRow label={tr('客戶檔案')} value={String(preview.business.customers)}/>
       <AmountRow label={tr('預付款交易（含抵扣及返還）')} value={String(preview.business.entries)}/>
       <AmountRow label={tr('曾抵扣預付款的訂單')} value={String(preview.business.applications)}/>
+      <AmountRow label={tr('物流資料')} value={String(preview.business.logistics)}/>
       <AmountRow label={tr('成本紀錄（訂單）')} value={String(preview.business.costs)}/>
     </>}
     <AmountRow label={tr("累計已建立訂單")} value={tr`${preview.summary.createdCount} 張`}/>

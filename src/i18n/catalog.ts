@@ -1,5 +1,26 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {"id": "logisticsTitle", "zh": "物流資料", "en": "Shipping details"},
+  {"id": "logisticsAdd", "zh": "新增物流資料", "en": "Add shipping details"},
+  {"id": "logisticsSave", "zh": "儲存物流資料", "en": "Save shipping details"},
+  {"id": "logisticsInvalid", "zh": "請檢查物流資料的長度及格式。", "en": "Check the length and format of the shipping details."},
+  {"id": "logisticsLocked", "zh": "目前無法編輯物流資料。", "en": "Shipping details cannot be edited right now."},
+  {"id": "logisticsBackup", "zh": "備份物流資料無效。", "en": "Invalid shipping details in the backup."},
+  {"id": "logisticsImpact", "zh": "將更改或移除 %{v0} 張訂單的物流資料，可能恢復已清空的內容。", "en": "Shipping details will change for %{v0} orders. Previously cleared details may return."},
+  {"id": "logisticsCompany", "zh": "物流公司", "en": "Carrier"},
+  {"id": "logisticsTracking", "zh": "運單號碼", "en": "Tracking number"},
+  {"id": "logisticsRecipient", "zh": "收件人", "en": "Recipient"},
+  {"id": "logisticsAddress", "zh": "收件地址", "en": "Delivery address"},
+  {"id": "logisticsClear", "zh": "清空物流資料", "en": "Clear shipping details"},
+  {"id": "logisticsConfirm", "zh": "清空物流資料？", "en": "Clear shipping details?"},
+  {"id": "logisticsWarning", "zh": "收件及運單資料會一併清空，原有發貨紀錄會保留。", "en": "This clears the recipient and tracking details. Dispatch history will be kept."},
+  {"id": "logisticsPickup", "zh": "已改為面交，以下為原有物流資料。", "en": "Changed to pickup. Previous shipping details are shown below."},
+  {"id": "logisticsCopy", "zh": "複製運單號碼", "en": "Copy tracking number"},
+  {"id": "logisticsCopied", "zh": "已複製運單號碼", "en": "Tracking number copied"},
+  {"id": "logisticsShow", "zh": "查看收件資料", "en": "Show delivery details"},
+  {"id": "logisticsHide", "zh": "收起收件資料", "en": "Hide delivery details"},
+  {"id": "logisticsHint", "zh": "各項選填，只供店主查看。儲存不會登記發貨，資料不會加入付款通知。", "en": "All fields are optional and private. Saving won’t mark the order as shipped or add these details to payment notices."},
+  {"id": "logisticsLimit", "zh": "最多 %{v0} 個字符", "en": "Up to %{v0} characters"},
   {id:'duplicateOrder',zh:'複製訂單',en:'Duplicate order'},
   {id:'duplicateFailed',zh:'未能複製訂單',en:'Could not duplicate order'},
   {id:'draftCount',zh:'草稿（%{v0}）',en:'Drafts (%{v0})'},
@@ -281,7 +302,7 @@ export const catalog = [
   {"id":"paymentRequestUi11","zh":"複製付款連結","en":"Copy payment link"},
   {"id":"paymentRequestUi12","zh":"正在複製…","en":"Copying…"},
   {"id":"paymentRequestUi14","zh":"請核對首末商品、總額、收款服務、付款網域及頁尾；圖片不包含完整付款連結。","en":"Check the first and last items, total, payment service, payment domain and footer. The image does not contain the full payment link."},
-  {"id":"paymentRequestUi15","zh":"備份未加密，包含客戶聯絡資料、內部備註、預付款流水、訂單成本、收款資料及可能含存取權杖的付款連結。請只儲存到可信位置，不要把完整備份傳給客人。","en":"Unencrypted backups include customer contacts, private notes, prepayment history, order costs, payment details and payment links that may contain access tokens. Save it only to a trusted location, and do not send the full backup to customers."},
+  {"id":"paymentRequestUi15","zh":"備份未加密，包含客戶聯絡資料、收件地址、運單號碼、內部備註、預付款流水、訂單成本、收款資料及可能含存取權杖的付款連結。請只儲存到可信位置，不要把完整備份傳給客人。","en":"Unencrypted backups include customer contacts, delivery addresses, tracking numbers, private notes, prepayment history, order costs, payment details and payment links that may contain access tokens. Save it only to a trusted location, and do not send the full backup to customers."},
   { id: 'paymentLinkShopSummary', zh: 'FPS、PayMe、AlipayHK、WeChat Pay HK、銀行轉帳及付款連結', en: 'FPS, PayMe, AlipayHK, WeChat Pay HK, bank transfer and Payment Link' },
   {"id":"paymentLinkUi1","zh":"付款連結","en":"Payment Link"},
   {"id":"paymentLinkUi2","zh":"收款服務名稱（必填）","en":"Payment service name (required)"},
@@ -1041,8 +1062,8 @@ export const catalog = [
   },
   {
     "id": "m0136",
-    "zh": "完整備份包含店舖、訂單、客戶、預付款、成本、常用商品、草稿、收款原圖及本機付款通知。",
-    "en": "Full backups include shop details, orders, customers, prepayments, costs, products, drafts, original payment images and local payment notices."
+    "zh": "完整備份包含店舖、訂單、客戶、預付款、成本、常用商品、草稿、物流資料、收款原圖及本機付款通知。",
+    "en": "Full backups include shop details, orders, customers, prepayments, costs, products, drafts, shipping details, original payment images and local payment notices."
   },
   {
     "id": "m0137",
@@ -3716,8 +3737,8 @@ export const catalog = [
   },
   {
     "id": "x0",
-    "zh": "搜尋買家或訂單編號",
-    "en": "Search buyer or order number"
+    "zh": "買家、訂單編號或運單號碼",
+    "en": "Buyer, order or tracking no."
   },
   {
     "id": "x1",
