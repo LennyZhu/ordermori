@@ -33,7 +33,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId, devicePreferenc
       },
     },
     'expo-crypto': { randomUUID:()=>crypto.randomUUID() },
-    'react-native': { ...native, AppState:{addEventListener:()=>({remove(){}})}, Keyboard:{dismiss:()=>{}}, FlatList:'FlatList', ActivityIndicator:'ActivityIndicator',
+    'react-native': { ...native, Share:{share:async payload=>{opened.push(payload);return {action:'dismissedAction'};}}, AppState:{currentState:'active',addEventListener:()=>({remove(){}})}, Keyboard:{dismiss:()=>{}}, FlatList:'FlatList', ActivityIndicator:'ActivityIndicator',
       ActionSheetIOS:{showActionSheetWithOptions:(...args)=>alerts.push(args)}, Alert: { alert: (...args) => alerts.push(args) }, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
       useWindowDimensions: () => ({ fontScale: 2 }), Linking: { openURL: async url => { opened.push(url); } } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ bottom: 34 }) },
@@ -57,6 +57,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId, devicePreferenc
       if (name.endsWith('/proNative')) return { proEntitlements: changes?.entitlements };
       if (name.endsWith('/CurrencyChoices')) return {CurrencyChoices:'CurrencyChoices'};
       if (name.endsWith('/Customers')) return load('src/ui/Customers.tsx');
+      if (name.endsWith('/ShippingNoticeAction')) return load('src/ui/ShippingNoticeAction.tsx');
       if (name.endsWith('/OrderLogistics')) return load('src/ui/OrderLogistics.tsx');
       if (name.endsWith('/paymentClipboardNative')) return {loadNativeClipboardWriter:()=>async text=>{opened.push(text);return true;}};
       if (name.endsWith('/OrderCosts')) return load('src/ui/OrderCosts.tsx');
@@ -891,10 +892,23 @@ test('[150 A4] shipping editor hides recipient by default, copies only tracking 
   title(render(),'儲存物流資料').props.onPress();await settle();
   assert.equal((await s.getOrderLogistics(id)).tracking,'00123');
   assert.doesNotMatch(content(render()),/Private flat/);
-  title(render(),'查看收件資料').props.onPress();
+  assert.match(content(render()),/SF · 00123/);
+  const toggle=find(render(),n=>n.props.accessibilityLabel==='查看收件資料');
+  assert.equal(content(toggle),'收件資料');
+  assert.equal(toggle.props.accessibilityState.expanded,false);
+  toggle.props.onPress();
   assert.match(content(render()),/Private flat/);
   await translations('en');
-  title(render(),'Copy tracking number').props.onPress();await settle();
+  const copy=find(render(),n=>n.props.accessibilityLabel==='Copy tracking number');
+  assert.equal(content(copy),'');
+  assert.ok(copy.props.style({pressed:false})[0].minHeight>=44);
+  assert.ok(copy.props.style({pressed:false})[0].minWidth>=44);
+  copy.props.onPress();await settle();
+  assert.ok(find(render(),n=>n.props.accessibilityLabel==='Tracking number copied'));
+  const hide=find(render(),n=>n.props.accessibilityLabel==='Hide delivery details');
+  assert.equal(hide.props.accessibilityState.expanded,true);
+  hide.props.onPress();
+  assert.doesNotMatch(content(render()),/Private flat/);
   assert.deepEqual(screen.opened,['00123']);
   action().onPress();
   title(render(),'Clear shipping details').props.onPress();
@@ -902,4 +916,111 @@ test('[150 A4] shipping editor hides recipient by default, copies only tracking 
   alerts.pop()[2].find(b=>b.style==='destructive').onPress();await settle();
   assert.equal((await s.getOrderLogistics(id)).address,'');
   await translations('zh-HK');
+});
+
+test('[150 A5] shipped order without tracking previews both languages, shares exact text once and blocks stale exports',async t=>{
+  const f=await fixture(),s=f.store,id=await order(f);
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'fulfill','');
+  const screen=ui({store:s});
+  const shipping=screen.mount(screen.load('src/ui/OrderLogistics.tsx').OrderLogistics,{order:(await s.getOrder(id)).order,valid:true});
+  shipping();await settle();
+  const entry=find(shipping(),n=>n.type?.name==='ShippingNoticeAction');
+  const render=screen.mount(entry.type,entry.props);
+  assert.equal(title(render(),'發貨通知').type.name,'TextAction');
+  await title(render(),'發貨通知').props.onPress();
+  assert.match(content(render()),/未填寫運單號碼/);
+  assert.match(content(render()),/你的訂單已發貨/);
+  assert.equal(screen.opened.length,0);
+  button(render(),'English').props.onPress();
+  const preview=find(render(),n=>n.type==='Text' && content(n).includes('Your order has shipped')).props.children;
+  const copy=title(render(),'複製發貨通知').props;
+  await Promise.all([copy.onPress(),copy.onPress()]);
+  assert.deepEqual(screen.opened,[preview]);
+  await title(render(),'分享發貨通知').props.onPress();
+  assert.equal(screen.opened[1].message,preview);
+  assert.deepEqual(Object.keys(screen.opened[1]),['message']);
+  await s.saveOrderLogistics(id,3,0,{carrier:'SF',tracking:'001',address:'Secret',phone:'',recipient:''});
+  await title(render(),'分享發貨通知').props.onPress();
+  assert.equal(screen.opened.length,2);
+  assert.doesNotMatch(content(render()),/Your order has shipped/);
+});
+
+test('[150 A5] same revisions with changed public text require another preview before copying',async t=>{
+  const f=await fixture(),s=f.store,id=await order(f);
+  t.after(()=>f.db.close());
+  await translations('en');
+  await s.saveOrderLogistics(id,1,0,{carrier:'SF',tracking:'OLD',recipient:'Private buyer',phone:'123',address:'Private flat'});
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'fulfill','');
+  const screen=ui({store:s});
+  const render=screen.mount(screen.load('src/ui/ShippingNoticeAction.tsx').ShippingNoticeAction,{id,orderRevision:3,logisticsRevision:1});
+  await title(render(),'Shipping notice').props.onPress();
+  assert.match(content(render()),/Tracking number: OLD/);
+  // Simulate a replaced database with an identical version pair.
+  f.db.prepare("UPDATE order_logistics SET tracking='NEW' WHERE order_id=?").run(id);
+  await title(render(),'Copy shipping notice').props.onPress();
+  assert.equal(screen.opened.length,0);
+  await title(render(),'Shipping notice').props.onPress();
+  await title(render(),'Copy shipping notice').props.onPress();
+  assert.match(screen.opened[0],/Tracking number: NEW/);
+  assert.doesNotMatch(screen.opened[0],/OLD|Private/);
+  await translations('zh-HK');
+});
+
+test('[150 A5] compact logistics keeps a long tracking number intact without empty rows or separators',async t=>{
+  const f=await fixture(),s=f.store,id=await order(f);
+  t.after(()=>f.db.close());
+  const tracking='0123456789'.repeat(10);
+  await s.saveOrderLogistics(id,1,0,{carrier:'',tracking,recipient:'',phone:'',address:''});
+  const screen=ui({store:s});
+  const render=screen.mount(screen.load('src/ui/OrderLogistics.tsx').OrderLogistics,{order:(await s.getOrder(id)).order,valid:true});
+  render();await settle();
+  const row=find(render(),n=>n.type==='Text' && n.props.selectable);
+  assert.equal(content(row),tracking);
+  assert.equal(row.props.numberOfLines,undefined);
+  assert.equal(elements(render()).filter(n=>n.type==='Pressable').length,1);
+});
+
+test('compact costs show missing values, profit and expandable breakdown while retaining refund visibility',async t=>{
+  const f=await fixture(),s=f.store,id=await order(f),changes={version:0};
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  const screen=ui({store:s,changes});
+  const {OrderCosts}=screen.load('src/ui/OrderCosts.tsx');
+  async function loadCosts() {
+    const detail=await s.getCurrencyOrder(id);
+    const render=screen.mount(OrderCosts,{order:detail.order,items:detail.items,valid:true});
+    render();await settle();
+    return render;
+  }
+  const row=(render,name)=>find(render(),n=>n.props.label===name);
+  let render=await loadCosts();
+  assert.equal(title(render(),'成本及利潤').props.right.props.icon,'create-outline');
+  assert.match(content(render()),/尚未記錄成本/);
+  assert.equal(find(render(),n=>n.type==='Pressable'),undefined);
+  const data=await s.getOrderCosts(id);
+  await s.saveOrderCosts({...data,items:data.items.map(i=>({id:i.id,unit:4000}))});
+  render=await loadCosts();
+  assert.match(content(render()),/成本未完整記錄/);
+  assert.ok(!row(render,'預計利潤'));
+  await s.saveOrderCosts({...await s.getOrderCosts(id),freight:1000});
+  render=await loadCosts();
+  assert.match(row(render,'預計利潤').props.value,/67\.00/);
+  const toggle=()=>find(render(),n=>n.type==='Pressable');
+  assert.match(content(toggle()),/直接成本.*50\.00.*利潤率/);
+  assert.ok(!row(render,'商品總成本'));
+  toggle().props.onPress();
+  assert.equal(toggle().props.accessibilityState.expanded,true);
+  assert.match(row(render,'商品總成本').props.value,/40\.00/);
+  toggle().props.onPress();
+  assert.ok(!row(render,'實際運費成本'));
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'refund','returned');
+  render=await loadCosts();
+  assert.match(row(render,'退款額').props.value,/117\.00/);
+  assert.match(row(render,'訂單利潤').props.value,/−.*50\.00/);
+  assert.match(content(toggle()),/利潤率 —/);
 });

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, ScrollView, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { color, tokens } from './theme';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../AppProvider';
 import type { OrderStore } from '../data/store';
@@ -100,25 +102,41 @@ export function OrderCosts({order,valid,items}:{order:CurrencyOrder;valid:boolea
   const empty=data.freight===null && data.items.every(item=>item.unit===null);
   const money=(value:number|null)=>signedAmount(value,data.currency);
   const direct=data.goods===null || data.freight===null ? null : data.goods+data.freight;
-  return <View style={[e.surface,e.inset,{gap:8}]}>
-    <SectionHeading title={tr('成本及利潤')} right={valid&&!cancelled?<TextAction title={empty?tr('記錄成本'):tr('編輯成本')} onPress={()=>setEditing(data)}/>:undefined}/>
-    {data.refund>0 && <AmountRow label={tr('退款額')} value={money(data.refund)}/>}
-    {empty ? <Text style={e.caption}>{tr('尚未記錄成本')}</Text> : direct===null ?
-      <Text style={e.caption}>{tr('成本未完整記錄，暫不計算利潤。')}</Text> : <>
-      {valid&&!cancelled && <AmountRow label={order.payment_status==='unpaid'?tr('預計利潤'):tr('訂單利潤')} value={money(data.earnings)} total/>}
-      <AmountRow label={tr('直接成本')} value={money(direct)}/>
-      {valid&&!cancelled && <AmountRow label={tr('利潤率')} value={data.margin===null?'—':data.margin.toFixed(2)+'%'}/>}
-    </>}
-    {(!empty||data.refund>0) && <>
-      <TextAction title={expanded?tr('收起明細'):tr('查看明細')} icon={expanded?'chevron-up':'chevron-down'} onPress={()=>setExpanded(v=>!v)}/>
-      {expanded && <>
-        <AmountRow label={tr('銷售額')} value={money(data.sales)}/>
-        <AmountRow label={tr('淨銷售額')} value={money(data.net)}/>
-        <AmountRow label={tr('商品總成本')} value={money(data.goods)}/>
-        <AmountRow label={tr('實際運費成本')} value={money(data.freight)}/>
+  const showProfit=valid && !cancelled && direct!==null;
+  const details=expanded?tr('收起明細'):tr('查看明細');
+  const margin=data.margin===null?'—':data.margin.toFixed(2)+'%';
+  return <View style={{gap:6}}>
+    <SectionHeading title={tr('成本及利潤')} right={valid&&!cancelled?
+      <TextAction icon="create-outline" title={empty?tr('記錄成本'):tr('編輯成本')} onPress={()=>setEditing(data)}/>:undefined}/>
+    <View style={[e.surface,{paddingLeft:14,paddingRight:6,paddingVertical:3}]}>
+      <View style={{minHeight:tokens.touch,justifyContent:'center',paddingRight:8,paddingVertical:6,gap:6}}>
+        {data.refund>0 && <AmountRow label={tr('退款額')} value={money(data.refund)}/>}
+        {empty ? <Text style={e.caption}>{tr('尚未記錄成本')}</Text> : direct===null ?
+          <Text style={e.caption}>{tr('成本未完整記錄，暫不計算利潤。')}</Text> : showProfit ?
+          <AmountRow label={order.payment_status==='unpaid'?tr('預計利潤'):tr('訂單利潤')} value={money(data.earnings)} total/> :
+          <AmountRow label={tr('直接成本')} value={money(direct)}/>}
+        {cancelled && <Text style={e.caption}>{tr('已取消，未計入經營概況。')}</Text>}
+      </View>
+      {(!empty||data.refund>0) && <>
+        <View style={[e.divider,{marginRight:8}]} />
+        <Pressable accessibilityRole="button" accessibilityState={{expanded}}
+          accessibilityLabel={showProfit ? undefined : details} accessibilityHint={details}
+          onPress={()=>setExpanded(v=>!v)} style={({pressed})=>[e.row,{minHeight:tokens.touch},pressed&&e.pressed]}>
+          {showProfit ? <View style={[e.rowWrap,{flex:1,rowGap:3,paddingVertical:6,justifyContent:'space-between'}]}>
+            <Text style={e.caption}>{tr('直接成本')} {money(direct)}</Text>
+            <Text style={e.caption}>{tr('利潤率')} {margin}</Text>
+          </View> : <Text style={[e.actionText,{flex:1}]}>{details}</Text>}
+          <View style={e.iconButton}><Ionicons name={expanded?'chevron-up':'chevron-down'} size={17} color={color.muted} /></View>
+        </Pressable>
+        {expanded && <View style={{marginRight:8,paddingBottom:10,gap:8}}>
+          <View style={e.divider}/>
+          <AmountRow label={tr('銷售額')} value={money(data.sales)}/>
+          <AmountRow label={tr('淨銷售額')} value={money(data.net)}/>
+          <AmountRow label={tr('商品總成本')} value={money(data.goods)}/>
+          <AmountRow label={tr('實際運費成本')} value={money(data.freight)}/>
+        </View>}
       </>}
-    </>}
-    {cancelled && <Text style={e.caption}>{tr('已取消，未計入經營概況。')}</Text>}
+    </View>
     {editing && <CostEditor data={editing} items={items} close={()=>{setEditing(null);setRetry(n=>n+1);}}/>}
   </View>;
 }

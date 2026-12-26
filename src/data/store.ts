@@ -1,3 +1,6 @@
+import { canNotifyShipment } from '../domain/shippingNotice.ts';
+import type { ShippingNotice } from '../domain/shippingNotice.ts';
+import { hongKongDay } from '../domain/businessDates.ts';
 import { LOGISTICS_MIGRATION, emptyLogistics, validLogistics, hasLogistics } from './logistics.ts';
 import type { LogisticsFields } from './logistics.ts';
 import type { BusinessRange } from '../domain/businessDates.ts';
@@ -1202,6 +1205,28 @@ export class OrderStore {
   }
   async getOrderLogistics(id:string) {
     return this.enqueue(async()=>this.logistics(await this.ownedOrder(id)));
+  }
+  // Preview and export use the same live eligibility and revision checks.
+  async getShippingNotice(id:string,orderRevision:number,logisticsRevision:number):Promise<ShippingNotice> {
+    return this.enqueue(()=>this.atomic(async()=>{
+      const order=await this.managementOrder(id,orderRevision);
+      const history=await this.db.all<Pick<History,'from_value'|'to_value'|'recorded_at'>>(
+        "SELECT from_value,to_value,recorded_at FROM status_history WHERE order_id=? AND shop_id=? AND axis='fulfillment'",
+        [id,order.shop_id]);
+      if(!canNotifyShipment(order) || !order.fulfilled_at || history.length!==1 ||
+        history[0].from_value!=='pending' || history[0].to_value!=='shipped' || history[0].recorded_at!==order.fulfilled_at)
+        throw new DomainError('state','只有已登記發貨的有效訂單可以製作發貨通知。');
+      const shipment=await this.logistics(order);
+      if(shipment.revision!==logisticsRevision) conflict();
+      if(!validLogistics(shipment)) throw new DomainError('validation','請檢查物流資料的長度及格式。');
+      const prefs=await this.db.first<{output_locale:string}>(
+        'SELECT output_locale FROM notice_preferences WHERE order_id=? AND shop_id=?',[id,order.shop_id]);
+      return {
+        shop:order.shop_name_snapshot,number:order.order_number,day:hongKongDay(new Date(order.fulfilled_at)),
+        carrier:shipment.carrier,tracking:shipment.tracking,
+        preferredLocale:isNoticeLocale(prefs?.output_locale)?prefs.output_locale:null,
+      };
+    }));
   }
   async saveOrderLogistics(id:string,orderRevision:number,revision:number,input:LogisticsFields) {
     const fields={...input};

@@ -1,5 +1,8 @@
+import { canNotifyShipment } from '../domain/shippingNotice';
+import { ShippingNoticeAction } from './ShippingNoticeAction';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../AppProvider';
 import { emptyLogistics, hasLogistics, logisticsKeys, logisticsLimits, validLogistics } from '../data/logistics';
@@ -9,7 +12,8 @@ import type { OrderStore } from '../data/store';
 import { DomainError, errorMessage } from '../domain/model';
 import type { Order } from '../domain/model';
 import { tr, trMessage } from '../i18n';
-import { dateText, ErrorNotice, s } from './common';
+import { color, dateText, ErrorNotice, s } from './common';
+import { tokens } from './theme';
 import { ActionButton, CompactField, e, SectionHeading, TextAction } from './editorial';
 
 type Shipment=Awaited<ReturnType<OrderStore['getOrderLogistics']>>;
@@ -88,25 +92,42 @@ export function OrderLogistics({order,valid}:{order:Order;valid:boolean}) {
       <TextAction title={populated?tr('編輯'):tr('新增物流資料')} icon="create-outline" onPress={()=>{setDraft(record);setSaveError('');}} /> : undefined} />
     {!!error && <ErrorNotice message={trMessage(error)} retry={()=>setRetry(n=>n+1)} />}
     {!draft && !!saveError && <ErrorNotice message={trMessage(saveError)} />}
-    {record && populated && <View style={[e.surface,e.inset]}>
-      {pickup && <Text style={e.caption}>{tr('已改為面交，以下為原有物流資料。')}</Text>}
-      {!!record.carrier && <Text style={e.fieldLabel}>{record.carrier}</Text>}
-      {!!record.tracking && <View style={e.rowWrap}>
-        <Text selectable style={[e.body,{flexGrow:1,flexShrink:1}]}>{record.tracking}</Text>
-        {!pickup && <TextAction icon="copy-outline" title={copied?tr('已複製運單號碼'):tr('複製運單號碼')} onPress={()=>void copy(record)} />}
+    {record && populated && <View style={[e.surface,{paddingLeft:14,paddingRight:6,paddingVertical:3}]}>
+      {pickup && <Text style={[e.caption,{paddingVertical:6}]}>{tr('已改為面交，以下為原有物流資料。')}</Text>}
+      {!!(record.carrier || record.tracking) && <View style={[e.row,{minHeight:tokens.touch}]}>
+        <Text selectable style={[e.body,{flex:1,paddingVertical:5}]}>
+          {!!record.carrier && <Text style={e.fieldLabel}>{record.carrier}</Text>}
+          {record.carrier && record.tracking ? ' · ' : ''}{record.tracking}
+        </Text>
+        {!!record.tracking && !pickup && <Pressable accessibilityRole="button"
+          accessibilityLabel={copied?tr('已複製運單號碼'):tr('複製運單號碼')} onPress={()=>void copy(record)}
+          style={({pressed})=>[e.iconButton,pressed&&e.pressed]}>
+          <Ionicons name={copied?'checkmark':'copy-outline'} size={19} color={copied?color.green:color.ink} />
+        </Pressable>}
       </View>}
-      {order.fulfillment_status==='shipped' && order.fulfilled_at && <Text style={e.caption}>{tr('已發貨')} · {dateText(order.fulfilled_at)}</Text>}
       {!!(record.recipient || record.phone || record.address) && <>
-        <TextAction icon={expanded?'chevron-up':'chevron-down'} title={expanded?tr('收起收件資料'):tr('查看收件資料')} onPress={()=>setExpanded(v=>!v)} />
-        {expanded && <Text selectable style={e.body}>{[record.recipient,record.phone,record.address].filter(Boolean).join('\n')}</Text>}
+        {!!(record.carrier || record.tracking) && <View style={[e.divider,{marginRight:8}]} />}
+        <Pressable accessibilityRole="button" accessibilityState={{expanded}}
+          accessibilityLabel={expanded?tr('收起收件資料'):tr('查看收件資料')} onPress={()=>setExpanded(v=>!v)}
+          style={({pressed})=>[e.row,{minHeight:tokens.touch},pressed&&e.pressed]}>
+          <Text style={[e.actionText,{flex:1}]}>{tr('收件資料')}</Text>
+          <View style={e.iconButton}><Ionicons name={expanded?'chevron-up':'chevron-down'} size={17} color={color.muted} /></View>
+        </Pressable>
+        {expanded && <Text selectable style={[e.body,{paddingRight:8,paddingBottom:10}]}>{[record.recipient,record.phone,record.address].filter(Boolean).join('\n')}</Text>}
       </>}
+    </View>}
+    {order.fulfillment_status==='shipped' && order.fulfilled_at && <View style={[e.rowWrap,{justifyContent:'space-between',rowGap:0}]}>
+      <Text style={e.caption}>{tr('已發貨')} · {dateText(order.fulfilled_at)}</Text>
+      {editable && record && canNotifyShipment(order) &&
+        <ShippingNoticeAction key={`${order.revision}:${record.revision}`} id={id}
+          orderRevision={order.revision} logisticsRevision={record.revision} />}
     </View>}
     {draft && <Modal visible presentationStyle="pageSheet" animationType="slide" onRequestClose={()=>{if(!busy){setSaveError('');setDraft(null);}}}>
       <SafeAreaView style={s.page}>
         <KeyboardAvoidingView behavior={Platform.OS==='ios'?'padding':undefined} style={{flex:1}}>
           <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentContainerStyle={e.content}>
             <SectionHeading title={title} right={<TextAction title={tr('取消')} disabled={busy} onPress={()=>{setSaveError('');setDraft(null);}} />} />
-            <Text style={e.caption}>{tr('各項選填，只供店主查看。儲存不會登記發貨，資料不會加入付款通知。')}</Text>
+            <Text style={e.caption}>{tr('各項選填。儲存不會登記發貨。發貨通知只會列出物流公司及運單號碼，不含收件資料。')}</Text>
             {logisticsKeys.map(key=><CompactField key={key} label={labels[key]} value={draft[key]}
               autoCorrect={false} autoCapitalize="none" editable={!busy && editable && !stale}
               keyboardType={key==='phone'?'phone-pad':'default'} multiline={key==='address'}
