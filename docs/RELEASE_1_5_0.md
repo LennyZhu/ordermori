@@ -1,12 +1,19 @@
-# OrderMori 1.5.0 发布准备
+# OrderMori 1.5.0 发布归档
 
-2026-12-26（香港时间）· iOS 1.5.0（Build 6）· SQLite v23 · Backup Manifest v1
+2026-12-27 09:10:15（香港时间）上线 · iOS 1.5.0（Build 6）· SQLite v23 · Backup Manifest v1
 
 ## 发布证据
 
-- EAS 项目 @homeypaw/ordermori，Bundle ID 为 com.zhushunli.ordermori。准备时 EAS iOS 历史最高 Build 5，用户已在 App Store Connect 所有上传状态中确认 Build 6 未使用且未在处理。生产配置使用本地版本号，关闭自动递增。
-- EAS Build ID、Actual Build Source SHA、构建起止时间及结果待实际构建后核对。构建前先提交发布变更，确认 `git status --porcelain` 无输出并保存 `git rev-parse HEAD`，与 EAS 记录比对。
-- TestFlight 真机结果、Apple 提交 ID、审核及上线时间待记录。上线后核对实际版本和 Build，记录归档提交与构建提交的差异，Release Closure SHA 以最终 v1.5.0 标签指向的提交为准。
+以下时间均为香港时间。
+
+- [EAS 生产构建](https://expo.dev/accounts/homeypaw/projects/ordermori/builds/b64a1e79-e43d-4dee-bfe0-0663f02636b9) `b64a1e79-e43d-4dee-bfe0-0663f02636b9`，iOS / production / STORE，1.5.0（6），2026-12-26 20:16:49 创建，20:24:03 完成，FINISHED。
+- 用户确认 TestFlight 真机验收通过。App Store Connect 提交截图显示 2026-12-26 20:41 提交 1.5.0（6），提交 ID 为 `ea042ede-efcd-4ddd-bb43-86ec49cba5f7`。版本和构建号与 EAS 一致。
+- 用户确认 Apple 审核通过并上线。[香港区 Apple Lookup](https://itunes.apple.com/lookup?id=6828760365&country=hk) 返回 `com.zhushunli.ordermori`、1.5.0 和 `2026-12-27T01:10:15Z`。这是版本发布时间，未单独核实审核通过时刻。
+
+## 构建与归档提交
+
+- Actual Build Source SHA（EAS gitCommitHash）为 `84ba9cb6c2f0360f790954e8e7d05089f254dbf5`，与归档前 develop 一致。该提交已含 1.5.0（6）配置。未取得上传当时的工作区清洁证明。
+- 归档仅更新本文件与 `docs/RELEASES.md`。Release Closure SHA 以归档后执行 `git rev-parse 'v1.5.0^{commit}'` 的结果为准。检查 `git diff --name-only 84ba9cb v1.5.0` 应仅列出上述两份文档。
 
 ## 此版本的新功能 · 繁體中文（香港）
 
@@ -29,21 +36,9 @@
 - 功能验收截至 OM-150-A6，用户已确认。备份入口仅保留在设置中，无首页提醒。
 - npm test 通过 877/877，跳过 0。npm run typecheck、npm run lint、git diff --check 通过。
 - 生产 Expo 配置解析为 1.5.0（6），已核对项目、Bundle ID 和双语网站地址。未调整依赖、数据库、备份格式、免费额度或 Pro 权益。
-- 繁中及英文私隐政策和技术支持已在本地更新。python3 legal-site/verify.py 通过 7 页静态校验。部署及线上四个页面的显示、语言切换、路由与响应头待验证。
+- 繁中及英文私隐政策和技术支持已在本地更新。python3 legal-site/verify.py 通过 7 页静态校验。归档时逐一比对线上 /privacy/、/support/、/en/privacy/、/en/support/，四个页面的 HTML 均与构建提交中的文件一致。
 
-## 手动发布步骤
-
-确认网站更新已部署并核对线上页面。提交发布准备变更后，在干净工作区核对构建编号及提交，运行以下命令。构建完成后核对产物，再指定该次构建 ID 上传 TestFlight。
-
-```sh
-git status --porcelain
-git rev-parse HEAD
-eas build --platform ios --profile production
-```
-
-上传命令为 `eas submit --platform ios --profile production --id <EAS_BUILD_ID>`，请替换为已核对的实际 ID。完成以下验收后再提交审核。
-
-## iPhone 最终验收
+## iPhone 最终验收清单
 
 1. 用测试数据从 1.4.0（5）升级，检查历史订单、旧草稿、客户余额、付款快照和 Pro 权益。切换繁中和英文，检查新功能介绍及设置重看。
 2. 复制订单并切换多份草稿，重启后继续，确认不沿用旧付款链接、抵扣或物流资料。草稿不扣余额或额度，正式开单只计一次。
