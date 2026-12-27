@@ -81,7 +81,7 @@ export function creditSnapshot(order:Row,items:Row[],payment:Row|undefined,custo
     order.currency,order.minor_unit_digits,order.buyer_identifier,order.shipping_method,order.shop_name_snapshot,order.shop_description_snapshot,
     order.subtotal_cents,order.discount_cents,order.shipping_cents,order.total_cents,order.note,
     [...items].sort((a,b)=>Number(a.position)-Number(b.position)).map(i=>
-      [i.id,i.position,i.name_snapshot,i.quantity,i.unit_price_cents,i.line_total_cents]),
+      [i.id,i.position,i.name_snapshot,i.quantity,i.unit_price_cents,i.line_total_cents,...(i.variant_snapshot?[i.variant_snapshot]:[])]),
     payment?[payment.kind,payment.payload,payment.qr_asset_id]:null]));
 }
 async function snapshot(db:DatabasePort,order:Order,customer:string,amount:number) {

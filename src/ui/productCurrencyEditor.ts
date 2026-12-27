@@ -1,16 +1,17 @@
+import { variantFields } from '../domain/variant.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
 import { getCurrencyDefinition } from '../domain/staged/currency.ts';
 import { moneyFromMinor, moneyInputText } from '../domain/staged/money.ts';
 import type { CatalogProduct, ProductInput } from '../domain/catalog.ts';
 
-export interface ProductCurrencyDraft {name:string;price:string;currency:CurrencyCode;fixed:boolean}
+export interface ProductCurrencyDraft {variant?:string;name:string;price:string;currency:CurrencyCode;fixed:boolean}
 export function productCurrencyDraft(defaultCurrency:CurrencyCode, product?:CatalogProduct, initial?:ProductInput):ProductCurrencyDraft {
   if(product) {
     const {code}=getCurrencyDefinition(product.currency);
-    return {name:product.name,price:moneyInputText(moneyFromMinor(code,product.unit_price_cents)),currency:code,fixed:true};
+    return {name:product.name,...variantFields(product.variant),price:moneyInputText(moneyFromMinor(code,product.unit_price_cents)),currency:code,fixed:true};
   }
   // The existing order-detail star passes an HKD snapshot, independent of shop defaults.
-  return {name:initial?.name??'',price:initial?.price??'',currency:initial?'HKD':getCurrencyDefinition(defaultCurrency).code,fixed:!!initial};
+  return {name:initial?.name??'',...variantFields(initial?.variant),price:initial?.price??'',currency:initial?'HKD':getCurrencyDefinition(defaultCurrency).code,fixed:!!initial};
 }
 export function productCurrencyDecision(draft:ProductCurrencyDraft,next:CurrencyCode):'unchanged'|'fixed'|'confirm'|'switch' {
   getCurrencyDefinition(next);
@@ -23,8 +24,8 @@ export function applyProductCurrency(draft:ProductCurrencyDraft,expected:Pick<Pr
   const decision=productCurrencyDecision(draft,next);
   return decision==='switch'||decision==='confirm'?{...draft,currency:next,price:''}:draft;
 }
-export interface OrderProductSeed {name:string;currency:CurrencyCode;unitMinor:number}
+export interface OrderProductSeed {variant?:string;name:string;currency:CurrencyCode;unitMinor:number}
 export function orderProductDraft(seed:OrderProductSeed):ProductCurrencyDraft {
   const {code}=getCurrencyDefinition(seed.currency);
-  return {name:seed.name,price:moneyInputText(moneyFromMinor(code,seed.unitMinor)),currency:code,fixed:true};
+  return {name:seed.name,...variantFields(seed.variant),price:moneyInputText(moneyFromMinor(code,seed.unitMinor)),currency:code,fixed:true};
 }

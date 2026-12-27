@@ -141,8 +141,8 @@ for(const code of ['JPY','CNY']) test(`[B3D payment] ${code} rejects all four Ho
 test('[B1B SQL] safe individual amounts cannot overflow a line or aggregate, and non-HKD snapshots reject HK channels',async()=>{
   const f=await setup('JPY');try{
     const {id}=await create(f,'JPY'),o=(await f.store.getCurrencyOrder(id)).order;
-    assert.throws(()=>f.db.prepare('INSERT INTO order_items VALUES(?,?,?,?,?,?,?,?)').run('overflow',id,o.shop_id,1,'A',1,9007199254740991,9007199254740991),/safe range/);
-    assert.throws(()=>f.db.prepare('INSERT INTO order_items VALUES(?,?,?,?,?,?,?,?)').run('overflow',id,o.shop_id,1,'A',2,9007199254740991,18014398509481982),/safe range|CHECK/);
+    assert.throws(()=>f.db.prepare('INSERT INTO order_items(id,order_id,shop_id,position,name_snapshot,quantity,unit_price_cents,line_total_cents) VALUES(?,?,?,?,?,?,?,?)').run('overflow',id,o.shop_id,1,'A',1,9007199254740991,9007199254740991),/safe range/);
+    assert.throws(()=>f.db.prepare('INSERT INTO order_items(id,order_id,shop_id,position,name_snapshot,quantity,unit_price_cents,line_total_cents) VALUES(?,?,?,?,?,?,?,?)').run('overflow',id,o.shop_id,1,'A',2,9007199254740991,18014398509481982),/safe range|CHECK/);
     assert.throws(()=>f.db.prepare("INSERT INTO order_payment_snapshots VALUES(?,?,'fps','{}',NULL)").run(id,o.shop_id),/currency mismatch/);
     assert.equal((await f.store.getCurrencyOrder(id)).items.length,1);
   }finally{f.db.close();}

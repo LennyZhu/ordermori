@@ -1,5 +1,9 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {id:'variantLabel',zh:'規格',en:'Variant'},
+  {id:'variantOptional',zh:'規格（選填）',en:'Variant (optional)'},
+  {id:'variantExample',zh:'例如：黑色 / M、01 色號',en:'e.g. Black / M or Shade 01'},
+  {id:'variantLimit',zh:'規格最多 60 個字符，不可換行。商品名稱連同規格及分隔符最多 120 個字符。',en:'Enter up to 60 characters on one line. The name, separator and variant must fit within 120 characters.'},
   {"id": "backupCompactEmpty", "zh": "此裝置尚未建立備份。", "en": "No backup created on this device yet."},
   {"id": "backupCompactFiles", "zh": "請在「檔案」確認備份已儲存。", "en": "Check Files to confirm the backup was saved."},
   {"id": "backupCompactPrivacy", "zh": "備份未加密，含客戶及收款資料。請妥善保管，只還原可信的備份。", "en": "Backups are unencrypted and contain customer and payment details. Keep them private and restore only trusted files."},
@@ -94,7 +98,7 @@ export const catalog = [
   {id:'backupBalanceEntries',zh:'預付款交易（含抵扣及返還）',en:'Prepayment entries including applications and returns'},
   {id:'backupApplications',zh:'曾抵扣預付款的訂單',en:'Orders using prepayments'},
   {id:'backupCostEntries',zh:'成本紀錄（訂單）',en:'Orders with cost records'},
-  {id:'costChanged',zh:'儲存後，改名或刪除的商品會移除原有單位成本。',en:'Saving clears the unit cost of renamed or removed items.'},
+  {id:'costChanged',zh:'儲存後，改名、更改規格或刪除的商品會移除原有單位成本。',en:'Saving clears the unit cost of items you rename, change variants for or remove.'},
   {id:'costOverview',zh:'經營概況',en:'Business Overview'},
   {id:'costHeading',zh:'成本及利潤',en:'Costs & profit'},
   {id:'costEdit',zh:'編輯成本',en:'Edit costs'},
@@ -397,10 +401,10 @@ export const catalog = [
   {"id": "trackingRemoveHint", "zh": "儲存訂單時會一併刪除「%{v0}」的到貨紀錄。", "en": "Saving the order will also delete the arrival record for “%{v0}”."},
   {"id": "trackingRemoveAction", "zh": "移除商品", "en": "Remove item"},
   {"id": "trackingResetTitle", "zh": "重設到貨狀態？", "en": "Reset arrival status?"},
-  {"id": "trackingResetHint", "zh": "已更改 %{v0} 項商品的名稱或數量。儲存後，這些商品會重設為未到貨。", "en": "Items with a changed name or quantity: %{v0}. Saving will reset their arrival status to pending."},
+  {"id": "trackingResetHint", "zh": "已更改 %{v0} 項商品的名稱、規格或數量。儲存後，這些商品會重設為未到貨。", "en": "Items with a changed name, variant or quantity: %{v0}. Saving will reset their arrival status to pending."},
   {"id": "trackingResetSave", "zh": "確認重設並儲存", "en": "Reset and save"},
   { id: 'arrivalConflict', zh: '資料已變更，請重新核對。', en: 'Details changed. Review them again.' },
-  { id: 'arrivalReset', zh: '請確認商品名稱或數量變更後，將此商品重設為未到貨。', en: 'Confirm resetting this item to pending after changing its name or quantity.' },
+  { id: 'arrivalReset', zh: '請確認商品名稱、規格或數量變更後，將此商品重設為未到貨。', en: 'Confirm resetting this item to pending after changing its name, variant or quantity.' },
   { id: 'arrivalCancelled', zh: '已取消訂單只供查看。', en: 'Cancelled orders are read-only.' },
   { id: 'arrivalReadOnly', zh: '此訂單目前不可修改到貨資料。', en: 'Arrival tracking cannot be edited for this order.' },
   { id: 'arrivalCompleted', zh: '請確認要更正已完成訂單的到貨資料。', en: 'Confirm correcting arrival details for this completed order.' },
@@ -3706,13 +3710,13 @@ export const catalog = [
   },
   {
     "id": "m0665",
-    "zh": "搜尋常用商品名稱",
-    "en": "Search saved product names"
+    "zh": "搜尋常用商品名稱或規格",
+    "en": "Search saved product names or variants"
   },
   {
     "id": "m0666",
-    "zh": "搜尋商品名稱",
-    "en": "Search product name"
+    "zh": "搜尋商品名稱或規格",
+    "en": "Search product name or variant"
   },
   {
     "id": "m0667",

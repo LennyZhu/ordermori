@@ -1,3 +1,4 @@
+import { itemLabel } from '../domain/variant.ts';
 import { DomainError, financialState } from '../domain/model.ts';
 import type { Order, History, OrderItem } from '../domain/model.ts';
 import { currencyContext } from '../domain/currencyOrder.ts';
@@ -68,7 +69,7 @@ function breakdown(order:Order,items:OrderItem[],index:ReturnType<typeof indexCo
     const row=index.units.get(item.id);
     if(row && (row.order_id!==order.id||row.shop_id!==order.shop_id)) invalid();
     if(row) sum=checked(sum+lineCost(row.unit_cost,item.quantity));
-    return {id:item.id,name:item.name_snapshot,quantity:item.quantity,unit:row?.unit_cost??null};
+    return {id:item.id,name:itemLabel(item.name_snapshot,item.variant_snapshot),quantity:item.quantity,unit:row?.unit_cost??null};
   });
   const freight=header?.freight??null;
   checked(sum+(freight??0));
@@ -128,9 +129,13 @@ export async function writeCosts(db:DatabasePort,order:Order,input:CostInput,now
 export async function reviewEditedCosts(db:DatabasePort,order:Order,before:OrderItem[],now:string) {
   if((await db.first<{user_version:number}>('PRAGMA user_version'))!.user_version<COST_MIGRATION.version) return;
   if(!await db.first('SELECT 1 FROM order_costs WHERE order_id=?',[order.id])) return;
-  // Quantity changes recalculate from the unit price. A renamed line needs new cost confirmation.
-  for(const item of before) await db.run(`DELETE FROM order_item_costs WHERE item_id=? AND order_id=?
-    AND EXISTS(SELECT 1 FROM order_items WHERE id=? AND name_snapshot!=?)`,[item.id,order.id,item.id,item.name_snapshot]);
+  // A changed variant may have a different unit cost.
+  for(const item of before) {
+    const variantCheck=item.variant_snapshot===undefined?'':' OR variant_snapshot!=?';
+    await db.run(`DELETE FROM order_item_costs WHERE item_id=? AND order_id=?
+      AND EXISTS(SELECT 1 FROM order_items WHERE id=? AND (name_snapshot!=?${variantCheck}))`,
+      [item.id,order.id,item.id,item.name_snapshot,...(item.variant_snapshot===undefined?[]:[item.variant_snapshot])]);
+  }
   await db.run('UPDATE order_costs SET revision=revision+1,updated_at=? WHERE order_id=?',[now,order.id]);
   await readCosts(db,order);
 }

@@ -1,3 +1,4 @@
+import { itemLabel } from '../domain/variant';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -112,9 +113,9 @@ export function useArrivalControls(id: string, order?: Order, inconsistent = fal
     </View>;
     if (!editable) return pill;
     return <Pressable accessibilityRole="button" disabled={busy}
-      accessibilityLabel={tr`${product.name_snapshot}，到貨狀態：${label}`}
+      accessibilityLabel={tr`${itemLabel(product.name_snapshot,product.variant_snapshot)}，到貨狀態：${label}`}
       style={({pressed})=>[styles.target,(pressed || busy) && e.pressed]}
-      onPress={()=>Alert.alert(product.name_snapshot,tr('選擇到貨狀態'),[
+      onPress={()=>Alert.alert(itemLabel(product.name_snapshot,product.variant_snapshot),tr('選擇到貨狀態'),[
         ...arrivalStatuses.filter(value=>value!==item.status).map(value=>({
           text:statusLabel(value),onPress:()=>apply({item,status:value}),
         })),{text:tr('取消'),style:'cancel'},

@@ -15,7 +15,7 @@ export interface ArrivalTarget {
 export interface EditConfirmation {
   settingsRevision: number;
   deletions?: { itemId: string; revision: number }[];
-  resets: { itemId: string; revision: number; name: string; quantity: number }[];
+  resets: { itemId: string; revision: number; name: string; variant?: string; quantity: number }[];
 }
 export interface ArrivalSummary {
   total: number;
@@ -61,6 +61,11 @@ export async function hasManagement(db: DatabasePort) {
 
 type Line = ReturnType<typeof evaluate>['items'][number];
 export async function insertLine(db: DatabasePort, id: string, orderId: string, shopId: string, position: number, item: Line) {
+  if(item.variant) {
+    await db.run(`INSERT INTO order_items(id,order_id,shop_id,position,name_snapshot,quantity,unit_price_cents,line_total_cents,variant_snapshot)
+      VALUES(?,?,?,?,?,?,?,?,?)`,[id,orderId,shopId,position,item.name,item.quantity,item.price,item.lineTotal,item.variant]);
+    return;
+  }
   await db.run(`INSERT INTO order_items(id,order_id,shop_id,position,name_snapshot,quantity,unit_price_cents,line_total_cents)
     VALUES(?,?,?,?,?,?,?,?)`, [id,orderId,shopId,position,item.name,item.quantity,item.price,item.lineTotal]);
 }
@@ -104,16 +109,18 @@ export async function reconcileItems(db: DatabasePort, order: Order, input: Form
         [itemId,id,shop,now]);
       continue;
     }
-    const changed = prior.name_snapshot !== line.name || prior.quantity !== line.quantity;
+    const variantChanged=(prior.variant_snapshot??'')!==(line.variant??'');
+    const changed = variantChanged || prior.name_snapshot !== line.name || prior.quantity !== line.quantity;
     if (changed && arrivals.has(prior.id)) {
-      if (!tracking || (!tracking.enabled && !confirmation)) throw new DomainError('locked','請確認商品名稱或數量變更後，將此商品重設為未到貨。');
+      if (!tracking || (!tracking.enabled && !confirmation)) throw new DomainError('locked','請確認商品名稱、規格或數量變更後，將此商品重設為未到貨。');
       if (confirmation?.settingsRevision !== tracking.revision || !confirmation.resets.some(r =>
-        r.itemId === prior.id && r.revision === arrivals.get(prior.id) && r.name === line.name && r.quantity === line.quantity)) {
-        throw new DomainError('arrival_reset','請確認商品名稱或數量變更後，將此商品重設為未到貨。');
+        r.itemId === prior.id && r.revision === arrivals.get(prior.id) && r.name === line.name && (r.variant??'')===(line.variant??'') && r.quantity === line.quantity)) {
+        throw new DomainError('arrival_reset','請確認商品名稱、規格或數量變更後，將此商品重設為未到貨。');
       }
       await db.run("UPDATE order_item_arrivals SET status='pending',revision=revision+1,updated_at=? WHERE item_id=?", [now,prior.id]);
     }
     if (changed || prior.position !== position || prior.unit_price_cents !== line.price) {
+      if(variantChanged) await db.run('UPDATE order_items SET variant_snapshot=? WHERE id=? AND order_id=? AND shop_id=?',[line.variant??'',prior.id,id,shop]);
       await db.run(`UPDATE order_items SET position=?,name_snapshot=?,quantity=?,unit_price_cents=?,line_total_cents=?
         WHERE id=? AND order_id=? AND shop_id=?`, [position,line.name,line.quantity,line.price,line.lineTotal,prior.id,id,shop]);
     }

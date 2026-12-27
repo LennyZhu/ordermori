@@ -1,3 +1,4 @@
+import { itemLabel } from '../../src/domain/variant';
 import { OrderLogistics } from '../../src/ui/OrderLogistics';
 import { OrderCosts } from '../../src/ui/OrderCosts';
 import { InternalNote, useArrivalControls } from '../../src/ui/OrderManagement';
@@ -124,7 +125,7 @@ export default function OrderDetailScreen() {
       <View style={e.surface}>
         <View style={[e.inset, { paddingBottom: 4 }]}><SectionHeading title={tr`商品明細 · ${data.items.length}`} /><Text style={e.caption}>{tr`點按星號，將本單商品另存為常用商品。`}</Text>{!!catalogMessage && <Text accessibilityLiveRegion="polite" style={e.caption}>{trMessage(catalogMessage)}</Text>}{management.header}</View>
         {data.items.map((item, index) => {
-          const name = <Text style={[e.body,management.enabled && d.itemName]}>{item.name_snapshot}</Text>;
+          const name = <Text style={[e.body,management.enabled && d.itemName]}>{itemLabel(item.name_snapshot,item.variant_snapshot)}</Text>;
           const unit = <Text style={e.caption}>{orderMoney(item.unit_price_cents,order.currency)} × {item.quantity}</Text>;
           const total = <Text style={[e.numeric,{maxWidth:management.enabled ? '55%' : '35%'}]}>{orderMoney(item.line_total_cents,order.currency)}</Text>;
           return <View key={item.id}>
@@ -136,7 +137,7 @@ export default function OrderDetailScreen() {
               </View> : <>
                 <View style={{flex:1,minWidth:0,gap:3}}>{name}{unit}</View>{total}
               </>}
-              <Pressable accessibilityRole="button" accessibilityLabel={tr`將 ${item.name_snapshot} 儲存為常用商品`} onPress={()=>{setCatalogMessage('');setProductSeed({name:item.name_snapshot,currency:order.currency,unitMinor:item.unit_price_cents});}} style={({pressed})=>[e.iconButton,pressed&&e.pressed]}><Ionicons name="star-outline" size={18} color={color.muted}/></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel={tr`將 ${itemLabel(item.name_snapshot,item.variant_snapshot)} 儲存為常用商品`} onPress={()=>{setCatalogMessage('');setProductSeed({name:item.name_snapshot,variant:item.variant_snapshot,currency:order.currency,unitMinor:item.unit_price_cents});}} style={({pressed})=>[e.iconButton,pressed&&e.pressed]}><Ionicons name="star-outline" size={18} color={color.muted}/></Pressable>
             </View>
           </View>;
         })}

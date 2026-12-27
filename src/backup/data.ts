@@ -1,3 +1,4 @@
+import { validVariant } from '../domain/variant.ts';
 import { LOGISTICS_MIGRATION, validLogistics, logisticsKeys } from '../data/logistics.ts';
 import { COST_MIGRATION, validateCosts } from '../data/costs.ts';
 import type { CostRow,ItemCost } from '../data/costs.ts';
@@ -178,6 +179,11 @@ export async function readBackupData(db: Pick<DatabasePort,'first'|'all'|'sha256
       table === 'financial_locks' ? ' ORDER BY request_id' :
         table === 'financial_lock_events' ? ' ORDER BY request_id,position' : '';
     data[table] = await db.all<Row>(`SELECT * FROM ${table}${order}`);
+    // Omit empty defaults so pre-v24 backups retain their original row shape.
+    if(table==='order_items' || table==='catalog_products') {
+      const column=table==='order_items'?'variant_snapshot':'variant';
+      for(const row of data[table]) if(row[column]==='') delete row[column];
+    }
     for (const row of data[table]) for (const value of Object.values(row)) {
       if (typeof value === 'number' && !Number.isSafeInteger(value)) failBackup('備份含非安全整數。');
       if (typeof value === 'string' && value.length > 500000) failBackup('備份文字資料過大。');
@@ -414,7 +420,7 @@ function validateStructure(data: BackupData): BackupSummary {
     if (draft.version === 2) continue; // Fully checked by awaited validateBackupPaymentLinks.
     if (draft.version !== 1 || !draft.input || !Array.isArray(draft.input.items) || draft.input.items.length > 20) failBackup('備份草稿格式不支援。');
     exactKeys(draft.input, ['buyer','items','shipping','shippingFee','discount','note','payment','paymentChosen']);
-    for (const item of draft.input.items) { exactKeys(item, ['id','name','price','quantity']); if (!['id','name','price','quantity'].every(k => typeof item[k] === 'string')) failBackup('備份草稿商品無效。'); }
+    for (const item of draft.input.items) { exactKeys(item, ['id','name','price','quantity',...(Object.hasOwn(item,'variant')?['variant']:[])]); if ((item.variant!==undefined && typeof item.variant!=='string') || !['id','name','price','quantity'].every(k => typeof item[k] === 'string')) failBackup('備份草稿商品無效。'); }
     if (!['buyer','shipping','shippingFee','discount','note'].every(k => typeof draft.input[k] === 'string')) failBackup('備份草稿資料無效。');
     if (draft.input.payment != null) {
       const payment: PaymentSnapshot = draft.input.payment;
@@ -428,6 +434,8 @@ function validateStructure(data: BackupData): BackupSummary {
   }
   supportedCurrency(shop.default_currency ?? 'HKD');
   if(shop.currency_revision!==undefined && (!integer(shop.currency_revision) || Number(shop.currency_revision)<1)) failBackup('備份訂單金額校驗失敗。');
+  for(const item of data.order_items) if(item.variant_snapshot!==undefined && !validVariant(String(item.name_snapshot),item.variant_snapshot)) failBackup('備份草稿商品無效。');
+  for(const product of data.catalog_products) if(product.variant!==undefined && !validVariant(String(product.name),product.variant)) failBackup('備份常用商品名稱或單價無效。');
   for (const product of data.catalog_products) supportedCurrency(product.currency ?? 'HKD');
   for (const product of data.catalog_products) if (!validProductValues(product.name,product.unit_price_cents) || !Number.isSafeInteger(product.revision) || Number(product.revision) < 1) failBackup('備份常用商品名稱或單價無效。');
   for (const row of data.notice_preferences) if (![0,1].includes(Number(row.hide_branding))) failBackup('備份通知署名設定無效。');

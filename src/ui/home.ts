@@ -7,6 +7,6 @@ export function hasDraftInput(input: CurrencyDraftEnvelope['input'] | null): boo
     input.buyer.trim() || input.note.trim() || input.discount.trim() || input.paymentChosen || input.payment?.kind === 'payment_link' ||
     input.shipping !== 'included' ||
     (input.shippingFee.trim() && input.shippingFee.trim() !== '0') ||
-    input.items.some((item) => item.name.trim() || item.price.trim() || item.quantity.trim() !== '1')
+    input.items.some((item) => item.name.trim() || item.variant?.trim() || item.price.trim() || item.quantity.trim() !== '1')
   );
 }

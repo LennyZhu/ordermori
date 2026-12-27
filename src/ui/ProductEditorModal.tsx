@@ -28,6 +28,7 @@ export function ProductEditorModal({ product, initial, orderSeed, onClose, onSav
   const loading=!loaded||loaded.store!==store||loaded.product!==product||loaded.initial!==initial||loaded.orderSeed!==orderSeed||loaded.retry!==retry;
   const [busy,setBusy] = useState(false), [error,setError] = useState(''), [fields,setFields] = useState<Record<string,string>>({});
   const epoch=useRef(0),alive=useRef(true),lock=useRef(false),switchLock=useRef(false),priceInput=useRef<ComponentRef<typeof TextInput>>(null);
+  const variantInput=useRef<ComponentRef<typeof TextInput>>(null);
   useEffect(()=>{
     alive.current=true;const attempt=++epoch.current;let active=true;lock.current=false;switchLock.current=false;current.current=null;existing.current=undefined;
     void (async()=>{
@@ -41,7 +42,7 @@ export function ProductEditorModal({ product, initial, orderSeed, onClose, onSav
     return()=>{active=false;alive.current=false;epoch.current=attempt+1;};
   },[store,product,initial,orderSeed,retry]);
   function change(value:ProductCurrencyDraft){current.current=value;setForm(value);setError('');setFields({});}
-  function edit(field:'name'|'price',value:string,code:CurrencyCode) {
+  function edit(field:'name'|'variant'|'price',value:string,code:CurrencyCode) {
     if(loading||lock.current||switchLock.current||!current.current||current.current.currency!==code)return;
     change({...current.current,[field]:value});
   }
@@ -66,7 +67,7 @@ export function ProductEditorModal({ product, initial, orderSeed, onClose, onSav
     if (!value || loading || lock.current || switchLock.current || !alive.current) return;
     lock.current = true; setBusy(true); setError(''); setFields({});
     try {
-      await store.saveCurrencyProduct({version:1,currency:value.currency,minorUnitDigits:getCurrencyDefinition(value.currency).minorUnitDigits,name:value.name,price:value.price},existing.current,allowDuplicate);
+      await store.saveCurrencyProduct({version:1,currency:value.currency,minorUnitDigits:getCurrencyDefinition(value.currency).minorUnitDigits,name:value.name,variant:value.variant??'',price:value.price},existing.current,allowDuplicate);
       if (alive.current && epoch.current===attempt) onSaved();
     } catch (cause) {
       if (!alive.current || epoch.current!==attempt) return;
@@ -92,8 +93,9 @@ export function ProductEditorModal({ product, initial, orderSeed, onClose, onSav
               {orderSeed && !product && <Text style={e.caption}>{tr('此商品沿用原訂單的貨幣及單價。')}</Text>}
               {initial && !product && <Text style={e.caption}>{tr('此商品沿用原 HKD 訂單的貨幣及價格，不受店舖預設貨幣影響。')}</Text>}
             </View>
-            <View style={{gap:14}}><CompactField label={tr('商品名稱')} placeholder={tr('例如：手作髮圈')} value={form.name} editable={!disabled} error={fields.name} onChangeText={name=>edit('name',name,form.currency)} returnKeyType="next" onSubmitEditing={()=>priceInput.current?.focus()}/>
+            <View style={{gap:14}}><CompactField label={tr('商品名稱')} placeholder={tr('例如：手作髮圈')} value={form.name} editable={!disabled} error={fields.name} onChangeText={name=>edit('name',name,form.currency)} returnKeyType="next" onSubmitEditing={()=>variantInput.current?.focus()}/>
               <Text style={[e.caption,{textAlign:'right'}]}>{countChars(form.name)} / 120</Text>
+              <CompactField ref={variantInput} label={tr('規格（選填）')} placeholder={tr('例如：黑色 / M、01 色號')} value={form.variant??''} editable={!disabled} error={fields.variant} onChangeText={value=>edit('variant',value,form.currency)} returnKeyType="next" onSubmitEditing={()=>priceInput.current?.focus()}/>
               <CompactField ref={priceInput} label={tr('預設單價')} leading={<Text style={e.caption}>{definition!.symbol}</Text>} placeholder={definition!.minorUnitDigits===0?'0':'0.00'} keyboardType={definition!.minorUnitDigits===0?'number-pad':'decimal-pad'} value={form.price} editable={!disabled} error={fields.price} onChangeText={price=>edit('price',price,form.currency)} style={{fontVariant:['tabular-nums']}}/>
             </View>
           </>}

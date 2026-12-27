@@ -45,8 +45,9 @@ export function validateLinkDraft(value: unknown, shopId: string): LinkDraftInpu
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw linkError();
     const fields = item as Record<string, unknown>;
     const { id, name, price, quantity } = fields;
-    if (Object.keys(fields).length !== 4 || typeof id !== 'string' || typeof name !== 'string' || typeof price !== 'string' || typeof quantity !== 'string') throw linkError();
-    return { id, name, price, quantity };
+    const hasVariant=Object.hasOwn(fields,'variant');
+    if ((hasVariant && typeof fields.variant!=='string') || Object.keys(fields).length !== (hasVariant?5:4) || typeof id !== 'string' || typeof name !== 'string' || typeof price !== 'string' || typeof quantity !== 'string') throw linkError();
+    return { id, name, price, quantity, ...(typeof fields.variant==='string'?{variant:fields.variant}:{}) };
   });
   const raw = input.payment;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw linkError();

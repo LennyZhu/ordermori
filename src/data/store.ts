@@ -19,7 +19,8 @@ import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, Currency
 import type { CurrencyCode } from '../domain/staged/currency.ts';
 import { moneyFromMinor } from '../domain/staged/money.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
-import { MIGRATIONS, MULTI_DRAFT_MIGRATION, SCHEMA_VERSION } from './migrations.ts';
+import { itemLabel } from '../domain/variant.ts';
+import { VARIANT_MIGRATION, MIGRATIONS, MULTI_DRAFT_MIGRATION, SCHEMA_VERSION } from './migrations.ts';
 import { CNY_MIGRATION } from './cnyMigration.ts';
 import { FINANCIAL_LOCK_MIGRATION } from './financialLockMigration.ts';
 import { arrivalItems, arrivalStatuses, conflict, hasManagement, initializeItems, insertLine, reconcileItems, settings, validInternalNote } from './orderManagement.ts';
@@ -196,7 +197,12 @@ export class OrderStore {
         }
         if(activeVersion===MULTI_DRAFT_MIGRATION.version) {
           await this.db.exec(LOGISTICS_MIGRATION.sql);
+          activeVersion=LOGISTICS_MIGRATION.version;
           await this.db.exec(`PRAGMA user_version=${LOGISTICS_MIGRATION.version}`);
+        }
+        if(activeVersion===LOGISTICS_MIGRATION.version) {
+          await this.db.exec(VARIANT_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${VARIANT_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -378,7 +384,7 @@ export class OrderStore {
     if(currency!=='all') currency=supportedCurrency(currency);
     return this.enqueue(async()=>{
       const state=await this.state();
-      const rows=await this.db.all<CatalogProduct>("SELECT * FROM catalog_products WHERE shop_id=? AND (?='all' OR currency=?) AND instr(lower(name),lower(?))>0 ORDER BY name COLLATE NOCASE,id",[state.active_shop_id,currency,currency,search.trim()]);
+      const rows=await this.db.all<CatalogProduct>("SELECT * FROM catalog_products WHERE shop_id=? AND (?='all' OR currency=?) AND instr(lower(name||' '||variant),lower(?))>0 ORDER BY name COLLATE NOCASE,variant COLLATE NOCASE,id",[state.active_shop_id,currency,currency,search.trim()]);
       return rows.map(product=>({...product,currency:supportedCurrency(product.currency)}));
     });
   }
@@ -390,19 +396,24 @@ export class OrderStore {
       return {...product,currency:supportedCurrency(product.currency)};
     });
   }
-  async saveCurrencyProduct(value:{version:1;currency:CurrencyCode;minorUnitDigits:0|2;name:string;price:string}, existing?:{id:string;revision:number},allowDuplicate=false) {
+  async saveCurrencyProduct(value:{version:1;currency:CurrencyCode;minorUnitDigits:0|2;name:string;variant?:string;price:string}, existing?:{id:string;revision:number},allowDuplicate=false) {
     const captured={...value};
     const currency=supportedCurrency(captured.currency);
     if(captured.version!==1 || moneyFromMinor(currency,0).minorUnitDigits!==captured.minorUnitDigits) throw currencyError();
-    const {name,cents:minor}=normalizeCurrencyProduct(captured);
+    const {name,variant='',cents:minor}=normalizeCurrencyProduct(captured);
     return this.enqueue(()=>this.atomic(async()=>{
       const state=await this.state(),old=existing?await this.db.first<CatalogProduct>('SELECT * FROM catalog_products WHERE id=? AND shop_id=?',[existing.id,state.active_shop_id]):null;
       if(existing && (!old || old.revision!==existing.revision)) throw new DomainError('conflict','商品已更新或移除，請重新開啟。你的輸入仍保留。');
       if(old && old.currency!==currency) throw new DomainError('product_currency','已儲存商品的貨幣固定，請新增另一件商品。');
-      if(!allowDuplicate && await this.db.first('SELECT id FROM catalog_products WHERE shop_id=? AND currency=? AND lower(name)=lower(?) AND id!=?',[state.active_shop_id,currency,name,existing?.id??''])) throw new DomainError('product_duplicate','已有同名常用商品；你可以保留另一件，不會覆蓋原商品。');
+      if(!allowDuplicate) {
+        const sameName=await this.db.all<CatalogProduct>('SELECT * FROM catalog_products WHERE shop_id=? AND currency=? AND lower(name)=lower(?) AND id!=?',[state.active_shop_id,currency,name,existing?.id??'']);
+        if(sameName.some(row=>(row.variant??'').toLowerCase()===variant.toLowerCase()))
+          throw new DomainError('product_duplicate','已有同名常用商品；你可以保留另一件，不會覆蓋原商品。');
+      }
       const id=old?.id??this.newId(),now=this.now();
       if(old) await this.db.run('UPDATE catalog_products SET name=?,unit_price_cents=?,currency=?,revision=revision+1,updated_at=? WHERE id=? AND shop_id=?',[name,minor,currency,now,id,state.active_shop_id]);
       else await this.db.run('INSERT INTO catalog_products(id,shop_id,name,unit_price_cents,currency,revision,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)',[id,state.active_shop_id,name,minor,currency,now,now]);
+      if((old?.variant??'')!==variant) await this.db.run('UPDATE catalog_products SET variant=? WHERE id=? AND shop_id=?',[variant,id,state.active_shop_id]);
       this.emit();return id;
     }));
   }
@@ -427,7 +438,8 @@ export class OrderStore {
         const draft=this.currencyDraftRow(row);
         const {input,requestId,editSeq,currency}=draft;
         if(untouchedDraft(draft,editSeq)) return [];
-        return [{requestId,editSeq,currency,buyer:input.buyer.trim(),item:input.items.find(i=>i.name.trim())?.name,
+        const first=input.items.find(i=>i.name.trim());
+        return [{requestId,editSeq,currency,buyer:input.buyer.trim(),item:first && itemLabel(first.name,first.variant),
           count:input.items.length,updatedAt:row.updated_at}];
       });
     });

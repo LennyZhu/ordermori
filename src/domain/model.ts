@@ -1,3 +1,4 @@
+import { validVariant, variantError, variantFields } from './variant.ts';
 import type { PaymentSnapshot } from './payment.ts';
 
 export const FREE_LIMIT = 15;
@@ -9,7 +10,7 @@ export type FulfillmentStatus = 'pending' | 'shipped' | 'handed_over';
 export type Action = 'mark_paid' | 'correct_payment' | 'fulfill' | 'refund' | 'cancel';
 export type Filter = 'all' | 'unpaid' | 'fulfillment' | 'completed' | 'refunded' | 'cancelled';
 
-export interface FormItem { id: string; name: string; price: string; quantity: string }
+export interface FormItem { variant?: string; id: string; name: string; price: string; quantity: string }
 export interface OrderInput {
   buyer: string; items: FormItem[]; shipping: Shipping; shippingFee: string; discount: string; note: string;
   payment?: PaymentSnapshot | null; paymentChosen?: boolean;
@@ -30,7 +31,7 @@ export interface Order {
 }
 export interface OrderItem {
   id: string; order_id: string; shop_id: string; position: number;
-  name_snapshot: string; quantity: number; unit_price_cents: number; line_total_cents: number;
+  variant_snapshot?: string; name_snapshot: string; quantity: number; unit_price_cents: number; line_total_cents: number;
 }
 export interface History {
   id: string; order_id: string; shop_id: string; axis: 'order' | 'payment' | 'fulfillment';
@@ -81,6 +82,7 @@ export function evaluate(input: OrderInput, strict = true) {
   let subtotal = 0;
   const items = input.items.map((item) => {
     const key = `item.${item.id}`;
+    if (strict && !validVariant(item.name.trim(),item.variant?.trim() ?? '')) fields[key+'.variant']=variantError;
     if (strict && !item.name.trim()) fields[`${key}.name`] = '請填寫商品名稱。';
     if (strict && countChars(item.name.trim()) > 120) fields[`${key}.name`] = '商品名稱最多 120 個字符，請自行調整，不會自動截斷。';
     const price = amount(item.price, `${key}.price`);
@@ -89,7 +91,7 @@ export function evaluate(input: OrderInput, strict = true) {
     const lineTotal = price * quantity;
     if (!Number.isSafeInteger(lineTotal) || !Number.isSafeInteger(subtotal + lineTotal)) fields[`${key}.price`] = '商品金額超出安全範圍。';
     subtotal += lineTotal;
-    return { name: item.name.trim(), quantity, price, lineTotal };
+    return { ...variantFields(item.variant?.trim()), name: item.name.trim(), quantity, price, lineTotal };
   });
   const discount = amount(input.discount, 'discount', true);
   const shipping = amount(input.shippingFee, 'shippingFee', true);
@@ -187,5 +189,5 @@ export function toInput(detail: OrderDetail): OrderInput {
   const decimal = (cents: number) => `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
   return { buyer: o.buyer_identifier, shipping: o.shipping_method, shippingFee: decimal(o.shipping_cents),
     discount: decimal(o.discount_cents), note: o.note, payment: detail.payment,
-    items: detail.items.map((item) => ({ id: item.id, name: item.name_snapshot, price: decimal(item.unit_price_cents), quantity: String(item.quantity) })) };
+    items: detail.items.map((item) => ({ id: item.id, name: item.name_snapshot, ...variantFields(item.variant_snapshot), price: decimal(item.unit_price_cents), quantity: String(item.quantity) })) };
 }

@@ -1,3 +1,4 @@
+import { itemLabel } from './variant.ts';
 import { currencyContext, paymentSupportsCurrency } from './currencyOrder.ts';
 import { isNoticeLocale, noticeCopy, noticeShippingText } from './noticeCopy.ts';
 import type { NoticeLocale } from './noticeCopy.ts';
@@ -110,7 +111,7 @@ function buildLegacyNotice(context: LegacyNoticeContext): NoticeDocumentV1 {
     version: 1, orderId: o.id, shopId: o.shop_id, orderRevision: o.revision, preferencesRevision: preferences.revision,
     template: preferences.template, locale: preferences.locale, number: o.order_number, createdAt: o.created_at,
     shopName: o.shop_name_snapshot, shopDescription: o.shop_description_snapshot, buyer: o.buyer_identifier,
-    items: items.map((i) => ({ id: i.id, position: i.position, name: i.name_snapshot, quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
+    items: items.map((i) => ({ id: i.id, position: i.position, name: itemLabel(i.name_snapshot,i.variant_snapshot), quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
     subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents, ...(o.prepaid_minor?{prepaidCents:o.prepaid_minor}:{}),
     shipping: o.shipping_method, shippingText: noticeShippingText(preferences.locale, o.shipping_method),
     customerNote: preferences.includeNote ? preferences.noteSnapshot : '', payment: snapshotOf(detail.payment), qr: payment.asset ? { ...payment.asset } : null, branding: preferences.removeBranding && context.canRemoveBranding ? '' : 'Made with OrderMori',
@@ -135,7 +136,7 @@ function buildLinkNotice(context: NoticeContext): NoticeDocumentV2 {
     version: 2, orderId: o.id, shopId: o.shop_id, requestId: o.creation_request_id, orderRevision: o.revision, preferencesRevision: preferences.revision,
     currency: 'HKD', minorUnitDigits: 2, template: preferences.template, locale: preferences.locale, number: o.order_number, createdAt: o.created_at,
     shopName: o.shop_name_snapshot, shopDescription: o.shop_description_snapshot, buyer: o.buyer_identifier,
-    items: items.map(i => ({ id: i.id, position: i.position, name: i.name_snapshot, quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
+    items: items.map(i => ({ id: i.id, position: i.position, name: itemLabel(i.name_snapshot,i.variant_snapshot), quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
     subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents, ...(o.prepaid_minor?{prepaidCents:o.prepaid_minor}:{}),
     shipping: o.shipping_method, shippingText: noticeShippingText(preferences.locale, o.shipping_method), customerNote: preferences.includeNote ? preferences.noteSnapshot : '',
     payment: { ...payment, confirmation: payment.confirmation && { ...payment.confirmation } }, qr: null,
@@ -166,7 +167,7 @@ function buildCurrencyNotice(context: NoticeContext, precision: NoticeCurrencyV3
     version: 3, orderId: o.id, shopId: o.shop_id, requestId: o.creation_request_id, orderRevision: o.revision, preferencesRevision: preferences.revision,
     ...precision, template: preferences.template, locale: preferences.locale, number: o.order_number, createdAt: o.created_at,
     shopName: o.shop_name_snapshot, shopDescription: o.shop_description_snapshot, buyer: o.buyer_identifier,
-    items: positions.map(i => ({ id: i.id, position: i.position, name: i.name_snapshot, quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
+    items: positions.map(i => ({ id: i.id, position: i.position, name: itemLabel(i.name_snapshot,i.variant_snapshot), quantity: i.quantity, unitCents: i.unit_price_cents, lineCents: i.line_total_cents })),
     subtotalCents: o.subtotal_cents, discountCents: o.discount_cents, shippingCents: o.shipping_cents, totalCents: o.total_cents, ...(o.prepaid_minor?{prepaidCents:o.prepaid_minor}:{}),
     shipping: o.shipping_method, shippingText: noticeShippingText(preferences.locale, o.shipping_method), customerNote: preferences.includeNote ? preferences.noteSnapshot : '',
     payment, qr: null, branding: preferences.removeBranding && context.canRemoveBranding ? '' : 'Made with OrderMori',

@@ -1,3 +1,4 @@
+import { itemLabel } from '../domain/variant';
 import { PAYPAL_METHOD_ID, validatePaypalUrl } from '../domain/paymentLink';
 import { inspectMoneyInput, moneyFromMinor, moneyInputText } from '../domain/staged/money';
 import type { Account } from '../data/prepayments';
@@ -52,6 +53,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
   const itemFieldsExpanded = expandedFields || width - insets.left - insets.right - 64 < 326 + Math.max(0, Math.ceil(30 * fontScale) - 32);
   const isNew = !orderId;
   const customer=useRef<Customer|null>(null);
+  const [variantRows,setVariantRows]=useState<Set<string>>(()=>new Set());
   const [customerOpen,setCustomerOpen]=useState(false);
   const [form, setForm] = useState<OrderWriteInput | null>(null);
   const tracking = useRef<{
@@ -305,7 +307,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
       change({...original,items:original.items.filter(row=>row.id!==item.id)},'items');
     };
     if (!tracking.current?.snapshot.items.some(row=>row.id===item.id && row.status)) return remove();
-    Alert.alert(tr('移除商品？'),tr`儲存訂單時會一併刪除「${item.name}」的到貨紀錄。`,[
+    Alert.alert(tr('移除商品？'),tr`儲存訂單時會一併刪除「${itemLabel(item.name,item.variant)}」的到貨紀錄。`,[
       {text:tr('取消'),style:'cancel'},{text:tr('移除商品'),style:'destructive',onPress:remove},
     ]);
   }
@@ -353,7 +355,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
       }
       if (arrivalConfirmation.resets.length && !resetConfirmed) {
         const count = arrivalConfirmation.resets.length;
-        Alert.alert(tr('重設到貨狀態？'),tr`已更改 ${count} 項商品的名稱或數量。儲存後，這些商品會重設為未到貨。`,[
+        Alert.alert(tr('重設到貨狀態？'),tr`已更改 ${count} 項商品的名稱、規格或數量。儲存後，這些商品會重設為未到貨。`,[
           {text:tr('取消'),style:'cancel'},
           {text:tr('確認重設並儲存'),onPress:()=>{
             if (alive.current && current.current === value && tracking.current === source) void save(allowExpiredPending,true);
@@ -405,7 +407,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
   let linkHost = '', linkError = '';
   try { if (link?.paymentUrl) { linkHost = validatePaymentUrl(link.paymentUrl).displayHost; validateCurrentPaymentUrl(link.paymentUrl); if(link.methodId===PAYPAL_METHOD_ID) validatePaypalUrl(link.paymentUrl); } } catch (cause) { linkError = errorMessage(cause); }
   const linkConfirmed = !!link?.confirmed || reviewState.phase === 'confirmed';
-  const itemChange = (id:string,key:'name'|'price'|'quantity',value:string) => {
+  const itemChange = (id:string,key:'name'|'variant'|'price'|'quantity',value:string) => {
     if(!current.current || actualCurrency.current!==currency) return;
     const latest=current.current;
     change({...latest,items:latest.items.map(item=>item.id===id?{...item,[key]:value}:item)},`item.${id}.${key}`);
@@ -453,8 +455,8 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
         <SectionHeading title={tr`商品明細 · ${form.items.length}`} right={<TextAction title={tr("加入商品")} icon="add" disabled={busy || form.items.length >= 20}
           onPress={() => change({ ...form, items: [...form.items, { id: randomUUID(), name: '', price: '', quantity: '1' }] }, 'items')} />} />
         <View style={[e.row,{justifyContent:'flex-start'}]}><TextAction title={tr("選擇常用商品")} icon="star-outline" disabled={busy || preparingReview || productSlots(form)<=0} onPress={()=>{if(preparing.current)return;Keyboard.dismiss();setPickerOpen(true);}}/></View>
-        {orderId && tracking.current?.items.some(old=>!form.items.some(item=>item.id===old.id && item.name.trim()===old.name_snapshot)) &&
-          <Text style={e.caption}>{tr('儲存後，改名或刪除的商品會移除原有單位成本。')}</Text>}
+        {orderId && tracking.current?.items.some(old=>!form.items.some(item=>item.id===old.id && item.name.trim()===old.name_snapshot && (item.variant?.trim()??'')===(old.variant_snapshot??''))) &&
+          <Text style={e.caption}>{tr('儲存後，改名、更改規格或刪除的商品會移除原有單位成本。')}</Text>}
         {!!fields.items && <Text accessibilityRole="alert" style={e.error}>{trMessage(fields.items)}</Text>}
         <View style={e.surface}>
           {form.items.length === 0 && <View style={[e.inset, { alignItems: 'center', paddingVertical: 20 }]}>
@@ -472,12 +474,21 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
                   <TextInput ref={(ref) => { inputs.current[`item.${item.id}.name`] = ref; }} accessibilityLabel={tr`商品 ${index + 1} 名稱`}
                     placeholder={tr("輸入商品名稱")} placeholderTextColor={color.muted} selectionColor={color.ink} value={item.name} editable={!busy} multiline submitBehavior="blurAndSubmit"
                     style={f.itemName} onFocus={() => revealInput(`item.${item.id}.name`)} onBlur={() => releaseInput(`item.${item.id}.name`)} onChangeText={(value) => itemChange(item.id, 'name', value)} />
+                  {!item.variant && !variantRows.has(item.id) && <TextAction title={tr('規格')} icon="add" disabled={busy}
+                    onPress={()=>setVariantRows(prev=>new Set(prev).add(item.id))}/>}
                   <Pressable accessibilityRole="button" accessibilityLabel={tr`移除商品 ${index + 1}`} accessibilityState={{ disabled: busy }} disabled={busy}
                     onPress={() => removeItem(item)}
                     style={({ pressed }) => [e.iconButton, pressed && e.pressed]}><Ionicons name="trash-outline" size={17} color={color.muted} /></Pressable>
                 </View>
                 {!!fields[`item.${item.id}.name`] && <Text accessibilityRole="alert" style={e.error}>{trMessage(fields[`item.${item.id}.name`])}</Text>}
                 {countChars(item.name) > 100 && <Text style={[e.caption, { textAlign: 'right' }]}>{countChars(item.name)} / 120</Text>}
+                {(!!item.variant || variantRows.has(item.id)) && <CompactField
+                  ref={ref=>{inputs.current['item.'+item.id+'.variant']=ref;}}
+                  autoFocus={!item.variant && variantRows.has(item.id)} accessibilityLabel={tr('規格（選填）')} placeholder={tr('例如：黑色 / M、01 色號')}
+                  value={item.variant??''} editable={!busy} error={fields['item.'+item.id+'.variant']}
+                  onFocus={()=>{setVariantRows(prev=>new Set(prev).add(item.id));revealInput('item.'+item.id+'.variant');}}
+                  onBlur={()=>releaseInput('item.'+item.id+'.variant')}
+                  onChangeText={value=>itemChange(item.id,'variant',value)} />}
                 <View style={[f.itemValues, itemFieldsExpanded && { flexWrap: 'wrap' }]}>
                   <View style={{ flex: 2, minWidth: 112 }}><CompactField ref={(ref) => { inputs.current[`item.${item.id}.price`] = ref; }}
                     accessibilityLabel={tr`商品 ${index + 1} 單價（${currency}）`} leading={<Text style={f.currency}>{symbol}</Text>}

@@ -71,7 +71,7 @@ async function evidence(order: Row, items: Row[], payment: Row | undefined, asse
     order.currency, order.minor_unit_digits, order.buyer_identifier, order.shop_name_snapshot, order.shop_description_snapshot,
     order.shipping_method, order.subtotal_cents, order.discount_cents, order.shipping_cents, order.total_cents, order.note,
     [...items].sort((a,b) => Number(a.position) - Number(b.position)).map(item =>
-      [item.id, item.position, item.name_snapshot, item.quantity, item.unit_price_cents, item.line_total_cents]),
+      [item.id, item.position, item.name_snapshot, item.quantity, item.unit_price_cents, item.line_total_cents,...(item.variant_snapshot?[item.variant_snapshot]:[])]),
     payment ? [payment.kind, payment.qr_asset_id, payment.payload] : null,
     asset ? [asset.sha256, asset.mime, asset.byte_count, asset.width, asset.height] : null,
     preferences ? [preferences.template, preferences.locale, preferences.include_note, preferences.note_snapshot,

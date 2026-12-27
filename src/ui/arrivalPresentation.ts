@@ -36,8 +36,8 @@ export function trackedEdits(original: OrderItem[], arrivals: ArrivalItem[], set
     const old = original.find(row => row.id === id);
     const next = items.find(row => row.id === id);
     if (!next) deletions.push({itemId:id,revision});
-    else if (old && (old.name_snapshot !== next.name.trim() || old.quantity !== Number(next.quantity)))
-      resets.push({itemId:id,revision,name:next.name.trim(),quantity:Number(next.quantity)});
+    else if (old && ((old.variant_snapshot??'')!==(next.variant?.trim()??'') || old.name_snapshot !== next.name.trim() || old.quantity !== Number(next.quantity)))
+      resets.push({itemId:id,revision,name:next.name.trim(),...(next.variant?.trim()?{variant:next.variant.trim()}:{}),quantity:Number(next.quantity)});
   }
   return {settingsRevision,resets,deletions};
 }

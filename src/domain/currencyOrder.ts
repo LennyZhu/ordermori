@@ -1,3 +1,4 @@
+import { validVariant, variantError, variantFields } from './variant.ts';
 import { DomainError, countChars, SHIPPING } from './model.ts';
 import type { HomeData, Order } from './model.ts';
 import type { OrderWriteInput, LinkDraftInput, StoredOrderDetail } from '../data/paymentLinkData.ts';
@@ -53,7 +54,8 @@ export function captureCurrencyInput(value: CurrencyOrderInput): CurrencyOrderIn
   if (!['buyer','shipping','shippingFee','discount','note'].every(key => typeof input[key as keyof OrderWriteInput] === 'string') ||
     !SHIPPING.includes(input.shipping) || !Array.isArray(input.items) || input.items.length>20 || (input.paymentChosen!==undefined && typeof input.paymentChosen!=='boolean')) throw currencyError();
   for (const item of input.items) {
-    keys(item,['id','name','price','quantity']);
+    keys(item,['id','name','variant','price','quantity']);
+    if (Object.hasOwn(item,'variant') && typeof item.variant!=='string') throw currencyError();
     if (![item.id,item.name,item.price,item.quantity].every(v=>typeof v==='string')) throw currencyError();
   }
   assertPaymentCurrency(input.payment?.kind, value.currency);
@@ -82,7 +84,7 @@ export function captureCurrencyDraft(value: CurrencyDraftEnvelope, shopId: strin
 }
 export function pristineCurrencyDraft(value: Pick<CurrencyDraftEnvelope,'input'>): boolean {
   const i=value.input;
-  return !i.buyer.trim() && !i.note.trim() && i.items.length===1 && !i.items[0].name.trim() && !i.items[0].price.trim() &&
+  return !i.buyer.trim() && !i.note.trim() && i.items.length===1 && !i.items[0].variant?.trim() && !i.items[0].name.trim() && !i.items[0].price.trim() &&
     i.items[0].quantity==='1' && i.discount==='' && i.shipping==='included' && i.shippingFee==='0' && i.payment==null;
 }
 // Opening an editor may populate the shop default before any user input.
@@ -109,6 +111,7 @@ export function evaluateCurrencyOrder(value: CurrencyOrderInput, strict = true) 
   };
   const items=input.items.map(item=>{
     const key=`item.${item.id}`;
+    if(strict && !validVariant(item.name.trim(),item.variant?.trim() ?? '')) fields[key+'.variant']=variantError;
     if(strict && !item.name.trim()) fields[`${key}.name`]='請填寫商品名稱。';
     if(strict && countChars(item.name.trim())>120) fields[`${key}.name`]='商品名稱最多 120 個字符，請自行調整，不會自動截斷。';
     const unitPrice=amount(item.price,`${key}.price`);
@@ -121,7 +124,7 @@ export function evaluateCurrencyOrder(value: CurrencyOrderInput, strict = true) 
   try {
     const amounts=calculateOrderAmounts({currency,shippingMethod:input.shipping,discount,shipping,items},strict?'formal':'draft');
     return {buyer:input.buyer.trim(),note:input.note,shippingMethod:input.shipping,
-      items:amounts.items.map((item,n)=>({name:input.items[n].name.trim(),quantity:item.quantity,price:item.unitPrice.minor,lineTotal:item.lineTotal.minor})),
+      items:amounts.items.map((item,n)=>({name:input.items[n].name.trim(),...variantFields(input.items[n].variant?.trim()),quantity:item.quantity,price:item.unitPrice.minor,lineTotal:item.lineTotal.minor})),
       subtotal:amounts.subtotal.minor,discount:amounts.discount.minor,shipping:amounts.shipping.minor,total:amounts.total.minor};
   } catch(error) {
     if(error instanceof StagedMoneyError) {
@@ -142,7 +145,7 @@ export function currencyOrderToInput(detail:Pick<CurrencyOrderDetail,'order'|'it
   const decimal=(minor:number)=>moneyInputText(moneyFromMinor(currency,minor));
   return {buyer:order.buyer_identifier,shipping:order.shipping_method,shippingFee:decimal(order.shipping_cents),
     discount:decimal(order.discount_cents),note:order.note,payment:detail.payment,
-    items:detail.items.map(line=>({id:line.id,name:line.name_snapshot,price:decimal(line.unit_price_cents),quantity:String(line.quantity)}))};
+    items:detail.items.map(line=>({id:line.id,name:line.name_snapshot,...variantFields(line.variant_snapshot),price:decimal(line.unit_price_cents),quantity:String(line.quantity)}))};
 }
 export function draftCurrencyChangeNeedsConfirmation(input:OrderWriteInput) {
   return Boolean(input.payment || input.items.some(item=>item.price.length>0) || input.discount.length>0 ||

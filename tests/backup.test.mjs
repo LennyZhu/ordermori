@@ -362,7 +362,7 @@ test('active v10 rows with missing financial locks stay readable after upgrade b
       assert.equal(detail.order.financial_locked_at, null);
       assert.equal(detail.order.payment_status, 'unpaid');
       assert.equal(detail.order.paid_at, index === 0 ? now : null);
-      assert.deepEqual(detail.items, stale[index].items);
+      assertLegacyValues(detail.items, stale[index].items);
       assert.deepEqual(detail.payment, stale[index].payment);
       assert.deepEqual(detail.history.filter(event => event.axis === 'payment')
         .map(event => [event.from_value, event.to_value]), [['unpaid', 'paid'], ['paid', 'unpaid']]);
