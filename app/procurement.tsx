@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -6,10 +6,10 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useApp } from '../src/AppProvider';
 import { loadNativeClipboardWriter } from '../src/data/paymentClipboardNative';
 import { errorMessage } from '../src/domain/model';
-import { procurement, procurementText, type ProcurementSource } from '../src/domain/procurement';
+import { planBatchArrival, procurement, procurementText, type ProcurementSource } from '../src/domain/procurement';
 import { tr, trMessage } from '../src/i18n';
 import { useLanguage } from '../src/i18n/react';
-import { statusLabel, statusColor } from '../src/ui/arrivalPresentation';
+import { progress, statusLabel, statusColor } from '../src/ui/arrivalPresentation';
 import { color, ErrorNotice, Loading, s } from '../src/ui/common';
 import { CompactField, TextAction, e } from '../src/ui/editorial';
 
@@ -41,6 +41,8 @@ export default function Procurement(){
   const [error,setError]=useState(''),[retry,setRetry]=useState(0);
   const [search,setSearch]=useState(''),[expanded,setExpanded]=useState('');
   const [paidOnly,setPaidOnly]=useState(false),[pendingOnly,setPendingOnly]=useState(false);
+  const saving=useRef(false);
+  const [updating,setUpdating]=useState(false);
   const [copying,setCopying]=useState(false);
   useEffect(()=>{
     let live=true;
@@ -52,11 +54,42 @@ export default function Procurement(){
     }).catch(cause=>{if(live)setError(errorMessage(cause));});
     return ()=>{live=false;};
   },[id,store,version,retry]);
-  const source=snapshot?.id===id && snapshot.version===version?snapshot.source:undefined;
+  // Keep the list mounted across Store updates to preserve scroll position.
+  const source=snapshot?.id===id?snapshot.source:undefined;
+  const refreshing=snapshot?.version!==version;
   const summary=useMemo(()=>source && procurement(source,{search,paidOnly,pendingOnly}),[source,search,paidOnly,pendingOnly]);
   if(error)return <View style={e.content}><ErrorNotice message={trMessage(error)} retry={()=>{setError('');setRetry(n=>n+1);}}/></View>;
   if(!source || !summary)return <Loading/>;
   const tracking=source.tracking;
+  const canUpdate=tracking && !source.archived;
+  const counts=summary.progress;
+  const total=counts.pending+counts.arrived+counts.out_of_stock+counts.untracked;
+  function confirmArrival(product:Product|null,status:'arrived'|'out_of_stock'){
+    if(!source || !canUpdate || saving.current)return;
+    const plan=planBatchArrival(source,{paidOnly,search},product?.key??null);
+    if(!plan.lines.length)return;
+    const action=status==='arrived'?tr('確認到貨'):tr('確認斷貨');
+    const message=[
+      source.name,
+      product?[product.name,product.variant].filter(Boolean).join(' · '):tr`目前清單 · ${plan.productCount} 款`,
+      tr`只更新 ${plan.orderCount} 張訂單中的 ${plan.lines.length} 項未到貨商品，共 ${plan.quantity} 件。`,
+      plan.unpaidCount?tr`包括 ${plan.unpaidCount} 張未付款訂單。`:'',
+      status==='out_of_stock'?tr('不會更改金額或自動退款。'):'',
+    ].filter(Boolean).join('\n');
+    Alert.alert(action,message,[
+      {text:tr('取消'),style:'cancel'},
+      {text:action,onPress:async()=>{
+        if(saving.current)return;
+        saving.current=true;setUpdating(true);
+        try{
+          await store.markBatchArrival(plan,status);
+        }catch(cause){
+          Alert.alert(tr('到貨進度'),trMessage(errorMessage(cause)));
+          setRetry(n=>n+1);
+        }finally{saving.current=false;setUpdating(false);}
+      }},
+    ]);
+  }
   async function copy(){
     if(copying || !summary?.products.length)return;
     setCopying(true);
@@ -76,7 +109,7 @@ export default function Procurement(){
   }
   return <SafeAreaView edges={['left','right','bottom']} style={s.page}>
     <FlatList data={summary.products} keyExtractor={item=>item.key} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
-      contentContainerStyle={[e.content,{gap:10}]}
+      pointerEvents={refreshing?'none':'auto'} contentContainerStyle={[e.content,{gap:10}]}
       ListHeaderComponent={<View style={{gap:8}}>
         <Text style={e.sectionTitle}>{source.name}</Text>
         {!!source.lines.length && <>
@@ -88,9 +121,14 @@ export default function Procurement(){
           </View>
           <Text style={e.caption}>{!tracking?tr('統計待履約訂單的訂購數量。'):pendingOnly?
             tr('只計待履約訂單中標記為未到貨的商品，不含未追蹤商品。'):tr('統計待履約訂單的訂購數量，包含已到貨及斷貨商品。')}</Text>
+          {tracking && total>0 && <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
+            <Text style={[e.fieldLabel,{flexShrink:1}]}>{progress({...counts,total})}</Text>
+            {canUpdate && counts.pending>0 && <TextAction title={tr('批量到貨')} disabled={refreshing||updating||copying}
+              onPress={()=>confirmArrival(null,'arrived')}/>}
+          </View>}
           <View style={e.rowWrap}>
             <Text style={[e.fieldLabel,{flexGrow:1}]}>{tr`${summary.orderCount} 張訂單 · ${summary.products.length} 款 · 共 ${summary.quantity} 件`}</Text>
-            {!!summary.quantity && <TextAction title={tr('複製清單')} icon="copy-outline" disabled={copying} onPress={copy}/>}
+            {!!summary.quantity && <TextAction title={tr('複製清單')} icon="copy-outline" disabled={refreshing||copying||updating} onPress={copy}/>}
           </View>
         </>}
       </View>}
@@ -112,6 +150,12 @@ export default function Procurement(){
             </View>
             {tracking && !pendingOnly && <Breakdown counts={item.counts}/>}
           </Pressable>
+          {open && canUpdate && item.counts.pending>0 && <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
+            <TextAction title={tr('標記到貨')} icon="checkmark-circle-outline" disabled={refreshing||updating||copying}
+              onPress={()=>confirmArrival(item,'arrived')}/>
+            <TextAction title={tr('標記斷貨')} icon="close-circle-outline" danger disabled={refreshing||updating||copying}
+              onPress={()=>confirmArrival(item,'out_of_stock')}/>
+          </View>}
           {open && Array.from(item.orders.values(),row=><View key={row.orderId}>
             <View style={e.divider}/>
             <Pressable accessibilityRole="button" onPress={()=>router.push({pathname:'/order/[id]',params:{id:row.orderId}})}

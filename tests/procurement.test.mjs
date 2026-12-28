@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, DATE } from './helpers/notice-bilingual.mjs';
 import { currencyOrderInput } from '../src/domain/currencyOrder.ts';
-import { procurement, procurementText } from '../src/domain/procurement.ts';
+import { planBatchArrival, procurement, procurementText } from '../src/domain/procurement.ts';
 import { readBackupData } from '../src/backup/data.ts';
 import { webFinancialDigest } from '../src/data/financialLockLedger.ts';
 
@@ -102,4 +102,133 @@ test('batch lookup is scoped to active shop and loads all lines with a single li
   db.prepare("INSERT INTO shops(id,name,description,updated_at) VALUES('other','Other','',?)").run(DATE);
   db.exec("UPDATE app_state SET active_shop_id='other'");
   await assert.rejects(read(),{code:'conflict'});
+});
+
+async function tracked(t){
+  const f=await setup(t);
+  await f.s.saveShopArrivalSettings(f.shopId,0,true);
+  return f;
+}
+const target=orderId=>({orderId,orderRevision:1,settingsRevision:1});
+const readData=f=>readBackupData(f.adapter,webFinancialDigest);
+
+test('closed batch marks one exact variant across orders, skipping other statuses and historical lines',async t=>{
+  const f=await setup(t),{s,shopId,batch,create,read,add}=f;
+  const tea=['Tea','M',3];
+  await create([tea]);
+  await s.saveShopArrivalSettings(shopId,0,true);
+  const first=await create([tea,tea,tea,tea,['Tea','L',1],['Tea · M','',2]]);
+  const second=await create([tea],batch,'JPY');
+  const outside=await create([tea],await add());
+  const {items}=await s.getOrder(first);
+  await s.setItemArrivalStatus(target(first),items[0].id,1,'arrived');
+  await s.setItemArrivalStatus(target(first),items[1].id,1,'out_of_stock');
+  await s.changeStatus(first,1,'mark_paid','');
+  await s.changeBatch(batch.id,1,'close');
+  const source=await read();
+  const group=procurement(source,all).products.find(p=>p.variant==='M');
+  const plan=planBatchArrival(source,all,group.key);
+  assert.equal(plan.orderCount,2);
+  assert.equal(plan.lines.length,3);
+  assert.equal(plan.quantity,9);
+  const before=await readData(f);
+  await s.markBatchArrival(plan,'arrived');
+  const after=await readData(f);
+  const changed=new Set(plan.lines.map(line=>line.itemId));
+  assert.deepEqual({...after,order_item_arrivals:before.order_item_arrivals},before);
+  assert.deepEqual(after.order_item_arrivals.map(a=>({...a})),before.order_item_arrivals.map(a=>changed.has(a.item_id)
+    ? {...a,status:'arrived',revision:a.revision+1}:{...a}));
+  assert.equal((await s.getOrderArrivals(second)).items[0].status,'arrived');
+  assert.equal((await s.getOrderArrivals(outside)).items[0].status,'pending');
+  assert.deepEqual(procurement(await read(),all).progress,{arrived:4,out_of_stock:1,untracked:1,pending:2});
+  await assert.rejects(s.markBatchArrival(plan,'arrived'),{code:'conflict'});
+});
+
+test('out of stock is limited to one variant, paid scope and pending lines, without a refund',async t=>{
+  const f=await tracked(t),{s,create,read}=f;
+  const items=[['Mask','Blue',2],['Mask','Red',1]];
+  const id=await create(items);
+  await create(items);
+  await s.changeStatus(id,1,'mark_paid','');
+  const source=await read(),filter={paidOnly:true,pendingOnly:true,search:'blue'};
+  const product=procurement(source,filter).products[0];
+  const plan=planBatchArrival(source,filter,product.key);
+  await assert.rejects(s.markBatchArrival(planBatchArrival(source,filter,null),'out_of_stock'));
+  await assert.rejects(s.markBatchArrival(plan,'pending'));
+  const before=await readData(f);
+  await s.markBatchArrival(plan,'out_of_stock');
+  const after=await readData(f);
+  assert.deepEqual({...after,order_item_arrivals:before.order_item_arrivals},before);
+  assert.deepEqual((await read()).lines.map(line=>line.status),['out_of_stock','pending','pending','pending']);
+  assert.equal(procurement(await read(),filter).quantity,0);
+  await s.markBatchArrival(planBatchArrival(await read(),{...all,search:'RED'},null),'arrived');
+  assert.deepEqual((await read()).lines.map(line=>line.status),['out_of_stock','pending','arrived','arrived']);
+});
+
+test('batch arrival rejects stale scopes, identity changes, forged snapshots and toggled tracking',async t=>{
+  const {s,create,read,batch,shopId,add}=await tracked(t);
+  const id=await create([['A','',1]]),other=await add();
+  const preview=async()=>planBatchArrival(await read(),all,null);
+  const stale=plan=>assert.rejects(s.markBatchArrival(plan,'arrived'),{code:'conflict'});
+  const original=await preview();
+  for(const key of ['itemId','orderRevision','arrivalRevision','linkRevision','variant','quantity']){
+    const forged=structuredClone(original);
+    forged.lines[0][key]='invalid';
+    await stale(forged);
+  }
+  await stale({...original,shopId:'another'});
+  await stale({...original,batchId:other.id});
+  await s.assignBatch(id,1,1,batch,other);
+  await s.assignBatch(id,1,2,other,batch);
+  await stale(original);
+  const prior=await preview();
+  await create([['A','',1]]);
+  await stale(prior);
+  const plan=await preview();
+  await s.saveShopArrivalSettings(shopId,1,false);
+  await assert.rejects(s.markBatchArrival(plan,'arrived'),{code:'locked'});
+  await s.saveShopArrivalSettings(shopId,2,true);
+  await stale(plan);
+  const current=await preview();
+  await s.changeBatch(batch.id,1,'archive');
+  await assert.rejects(s.markBatchArrival(current,'arrived'),{code:'locked'});
+  await s.changeBatch(batch.id,2,'restore');
+  await stale(current);
+  assert.ok((await read()).lines.every(line=>line.status==='pending'));
+});
+
+test('confirmation cannot include newly cancelled, refunded or fulfilled orders or override an arrival correction',async t=>{
+  const {s,create,read}=await tracked(t);
+  const createOne=()=>create([['A','',1]]);
+  const kept=await createOne();
+  for(const action of ['cancel','refund','fulfill']){
+    const id=await createOne();
+    if(action!=='cancel')await s.changeStatus(id,1,'mark_paid','');
+    const plan=planBatchArrival(await read(),all,null);
+    await s.changeStatus(id,action==='cancel'?1:2,action,'Reason');
+    await assert.rejects(s.markBatchArrival(plan,'arrived'),{code:'conflict'});
+  }
+  const plan=planBatchArrival(await read(),all,null);
+  assert.equal(plan.lines.length,1);
+  const item=plan.lines[0].itemId;
+  await s.setItemArrivalStatus(target(kept),item,1,'arrived');
+  await s.setItemArrivalStatus(target(kept),item,2,'pending');
+  await assert.rejects(s.markBatchArrival(plan,'arrived'),{code:'conflict'});
+});
+
+test('batch update rolls back earlier rows on late failure and rejects damaged payment evidence',async t=>{
+  const f=await tracked(t),{s,create,read,db}=f;
+  await create([['A','',2]]);
+  const id=await create([['B','',3]]);
+  await s.changeStatus(id,1,'mark_paid','');
+  const plan=planBatchArrival(await read(),all,null),before=await readData(f);
+  db.exec(`CREATE TRIGGER fail_second BEFORE UPDATE ON order_item_arrivals
+    WHEN EXISTS(SELECT 1 FROM order_item_arrivals WHERE status='arrived')
+    BEGIN SELECT RAISE(ABORT,'injected failure'); END`);
+  await assert.rejects(s.markBatchArrival(plan,'arrived'),/injected failure/);
+  assert.deepEqual(await readData(f),before);
+  db.exec('DROP TRIGGER fail_second; DROP TRIGGER financial_evidence_lock_update');
+  db.prepare('UPDATE financial_locks SET snapshot_hash=? WHERE order_id=?').run('a'.repeat(64),id);
+  await assert.rejects(s.markBatchArrival(plan,'arrived'),{code:'locked'});
+  assert.ok((await read()).lines.every(line=>line.status==='pending'));
 });

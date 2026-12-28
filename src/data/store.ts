@@ -1,4 +1,4 @@
-import type { ProcurementLine, ProcurementSource } from '../domain/procurement.ts';
+import { planBatchArrival, type BatchArrivalPlan, type ProcurementLine, type ProcurementSource } from '../domain/procurement.ts';
 import { canNotifyShipment } from '../domain/shippingNotice.ts';
 import type { ShippingNotice } from '../domain/shippingNotice.ts';
 import { BATCH_MIGRATION, ORDER_BATCH_MIGRATION, batchStatus, unavailableBatch, batchRef, type BatchRef, batchConflict, validateBatch, type Batch, type BatchAction, type BatchInput } from './batches.ts';
@@ -375,23 +375,56 @@ export class OrderStore {
     if(!row || row.revision!==ref.revision || batchStatus(row,hongKongDay(new Date(now)))!=='open') unavailableBatch();
   }
   async batchProcurement(id:string):Promise<ProcurementSource> {
-    return this.enqueue(async()=>{
-      const shop=(await this.state()).active_shop_id;
-      const batch=await this.db.first<{name:string}>('SELECT name FROM purchase_batches WHERE shop_id=? AND id=?',[shop,id]);
-      if(!batch)batchConflict();
-      const tracking=(await settings(this.db,shop)).enabled;
-      const lines=await this.db.all<ProcurementLine>(`SELECT orders.id AS orderId,orders.order_number AS number,
-        orders.buyer_identifier AS buyer,orders.payment_status AS payment,
-        i.name_snapshot AS name,i.variant_snapshot AS variant,i.quantity,a.status
-        FROM order_batches b
-        JOIN orders ON orders.id=b.order_id AND orders.shop_id=b.shop_id
-        JOIN order_items i ON i.order_id=orders.id AND i.shop_id=orders.shop_id
-        LEFT JOIN order_item_arrivals a ON a.item_id=i.id AND a.order_id=i.order_id AND a.shop_id=i.shop_id
-        WHERE b.shop_id=? AND b.batch_id=? AND ${visibleOrder('orders.id')}
-          AND orders.order_status='active' AND orders.fulfillment_status='pending'
-          AND orders.payment_status IN ('paid','unpaid')
-        ORDER BY i.name_snapshot,i.variant_snapshot,orders.order_number,i.position`,[shop,id]);
-      return {name:batch.name,tracking,lines};
+    return this.enqueue(()=>this.readProcurement(id));
+  }
+  private async readProcurement(id:string):Promise<ProcurementSource> {
+    const shop=(await this.state()).active_shop_id;
+    const batch=await this.db.first<Batch>('SELECT * FROM purchase_batches WHERE shop_id=? AND id=?',[shop,id]);
+    if(!batch)batchConflict();
+    const config=await settings(this.db,shop);
+    const lines=await this.db.all<ProcurementLine>(`SELECT orders.id AS orderId,orders.order_number AS number,
+      orders.buyer_identifier AS buyer,orders.payment_status AS payment,
+      orders.revision AS orderRevision,b.revision AS linkRevision,i.id AS itemId,a.revision AS arrivalRevision,
+      i.name_snapshot AS name,i.variant_snapshot AS variant,i.quantity,a.status
+      FROM order_batches b
+      JOIN orders ON orders.id=b.order_id AND orders.shop_id=b.shop_id
+      JOIN order_items i ON i.order_id=orders.id AND i.shop_id=orders.shop_id
+      LEFT JOIN order_item_arrivals a ON a.item_id=i.id AND a.order_id=i.order_id AND a.shop_id=i.shop_id
+      WHERE b.shop_id=? AND b.batch_id=? AND ${visibleOrder('orders.id')}
+        AND orders.order_status='active' AND orders.fulfillment_status='pending'
+        AND orders.payment_status IN ('paid','unpaid')
+      ORDER BY i.name_snapshot,i.variant_snapshot,orders.order_number,i.position`,[shop,id]);
+    return {batchId:id,shopId:shop,batchRevision:batch.revision,archived:!!batch.archived,
+      settingsRevision:config.revision,name:batch.name,tracking:config.enabled,lines};
+  }
+  async markBatchArrival(plan:BatchArrivalPlan,status:'arrived'|'out_of_stock') {
+    const expected={...plan,lines:plan.lines.map(line=>({...line}))};
+    return this.manage(async()=>{
+      if((status!=='arrived' && status!=='out_of_stock') || (status==='out_of_stock' && expected.key===null) ||
+        typeof expected.paidOnly!=='boolean' || typeof expected.search!=='string') conflict();
+      const source=await this.readProcurement(expected.batchId);
+      if(!source.tracking || source.archived) throw new DomainError('locked','此批次目前不可修改到貨資料。');
+      const live=planBatchArrival(source,expected,expected.key);
+      if(live.shopId!==expected.shopId || live.settingsRevision!==expected.settingsRevision ||
+        live.batchRevision!==expected.batchRevision || !live.lines.length || live.lines.length!==expected.lines.length ||
+        live.quantity!==expected.quantity || live.orderCount!==expected.orderCount ||
+        live.productCount!==expected.productCount || live.unpaidCount!==expected.unpaidCount ||
+        live.lines.some((line,index)=>!line.arrivalRevision || (Object.keys(line) as (keyof ProcurementLine)[])
+          .some(key=>line[key]!==expected.lines[index]?.[key]))) conflict();
+
+      const checked=new Set<string>();
+      for(const line of live.lines){
+        if(checked.has(line.orderId))continue;
+        await this.arrivalOrder({orderId:line.orderId,orderRevision:line.orderRevision,settingsRevision:live.settingsRevision});
+        checked.add(line.orderId);
+      }
+      const now=this.now();
+      for(const line of live.lines){
+        const result=await this.db.run(`UPDATE order_item_arrivals SET status=?,revision=revision+1,updated_at=?
+          WHERE order_id=? AND shop_id=? AND item_id=? AND revision=? AND status='pending'`,
+          [status,now,line.orderId,live.shopId,line.itemId,line.arrivalRevision]);
+        if(result.changes!==1)conflict();
+      }
     });
   }
   async batchOrders(id:string) {

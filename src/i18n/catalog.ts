@@ -1,5 +1,13 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {"id":"batchArrivalLocked","zh":"此批次目前不可修改到貨資料。","en":"Arrivals cannot be updated for this batch right now."},
+  {"id":"batchArriveProduct","zh":"標記到貨","en":"Mark arrived"},
+  {"id":"batchStockOut","zh":"標記斷貨","en":"Mark out of stock"},
+  {"id":"batchConfirmStockOut","zh":"確認斷貨","en":"Confirm out of stock"},
+  {"id":"batchArrivalScope","zh":"目前清單 · %{v0} 款","en":"Current list · Products: %{v0}"},
+  {"id":"batchArrivalUnpaid","zh":"包括 %{v0} 張未付款訂單。","en":"Includes %{v0} unpaid order(s)."},
+  {"id":"batchArrivalCount","zh":"只更新 %{v0} 張訂單中的 %{v1} 項未到貨商品，共 %{v2} 件。","en":"Only pending items will change. Orders: %{v0} · Lines: %{v1} · Units: %{v2}."},
+  {"id":"batchStockOutHint","zh":"不會更改金額或自動退款。","en":"Amounts will stay unchanged. No refund will be issued."},
   {"id":"procurement","zh":"採購匯總","en":"Purchase summary"},
   {"id":"procurementPaid","zh":"只看已付款","en":"Paid only"},
   {"id":"procurementPending","zh":"只看未到貨","en":"Pending arrivals only"},
