@@ -1,7 +1,7 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
-  {"id":"batchBusiness","zh":"批次經營統計","en":"Batch overview"},
-  {"id":"batchBusinessButton","zh":"經營統計","en":"Overview"},
+  {"id":"batchBusiness","zh":"批次收支","en":"Batch finances"},
+  {"id":"batchArrivals","zh":"到貨管理","en":"Manage arrivals"},
   {"id":"batchBusinessInfo","zh":"按目前所屬批次及貨幣統計，不限日期。銷售額包含已退款訂單，退款只扣一次，保留實際成本。待收金額已扣除預付款，不計入銷售額。未付款取消及已移除訂單不計。","en":"All dates, grouped by current batch and currency. Sales include refunded orders. Refunds are deducted once and costs retained. Outstanding balances exclude applied prepayments and do not count as sales. Removed and cancelled unpaid orders are excluded."},
   {"id":"batchBusinessEmpty","zh":"此批次暫無可統計的訂單。","en":"No eligible orders in this batch yet."},
   {"id":"batchBusinessDue","zh":"待收金額","en":"Outstanding"},

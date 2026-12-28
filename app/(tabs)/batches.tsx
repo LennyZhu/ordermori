@@ -101,14 +101,18 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
   const router=useRouter();
   useLanguage();
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [tracking,setTracking]=useState(false);
   const [orders,setOrders]=useState<Awaited<ReturnType<typeof store.batchOrders>>>();
   useEffect(()=>{
     if(!batch)return;
     let live=true;
+    store.getShopArrivalSettings().then(settings=>{
+      if(live)setTracking(settings.shopId===shopId && settings.enabled);
+    }).catch(cause=>{if(live){setTracking(false);setError(errorMessage(cause));}});
     store.batchOrders(batch.id).then(rows=>{if(live)setOrders(rows);})
       .catch(cause=>{if(live)setError(errorMessage(cause));});
     return ()=>{live=false;};
-  },[store,batch,version]);
+  },[store,batch,shopId,version]);
   const [editing,setEditing]=useState(!batch);
   const [name,setName]=useState(batch?.name??'');
   const [dates,setDates]=useState({cutoff:batch?.cutoff??null,expected_arrival:batch?.expected_arrival??null});
@@ -137,6 +141,11 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
   function confirm(action:BatchAction,label:string){
     Alert.alert(label,batch?.name,[{text:tr('取消'),style:'cancel'},{text:label,onPress:()=>void commit(action)}]);
   }
+  const tools=[
+    {title:tr('採購匯總'),icon:'list-outline',pathname:'/procurement',arrivals:false},
+    {title:tr('到貨管理'),icon:'cube-outline',pathname:'/procurement',arrivals:true},
+    {title:tr('批次收支'),icon:'bar-chart-outline',pathname:'/batch-business',arrivals:false},
+  ] as const;
   const expired=!!batch?.cutoff && batch.cutoff<today;
   const invalid=!!dates.cutoff && !!dates.expected_arrival && dates.expected_arrival<dates.cutoff;
   const toggleLabel=batch?.closed?tr('重新接單'):tr('立即截單');
@@ -147,7 +156,13 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
           right={<TextAction title={editing?tr('取消'):tr('關閉')} onPress={close} disabled={busy}/>}/>
         {editing?<CompactField label={tr('批次名稱')} placeholder={tr('例如：日本代購 1 月第一團')} value={name}
           autoCorrect={false} editable={!busy} onChangeText={value=>{setName(value);setError('');}}/>:
-          <View style={{gap:5}}><Text style={e.pageTitle}>{name}</Text><Text style={e.caption}>{batch && statusName(batchStatus(batch,today))}</Text></View>}
+          <View style={e.row}>
+            <View style={{flex:1,gap:5}}>
+              <Text style={e.pageTitle}>{name}</Text>
+              <Text style={e.caption}>{batch && statusName(batchStatus(batch,today))}</Text>
+            </View>
+            {batch && !batch.archived && <TextAction title={tr('編輯')} icon="create-outline" disabled={busy} onPress={()=>setEditing(true)}/>}
+          </View>}
         <View style={[e.surface,{paddingHorizontal:14}]}>
           {(['cutoff','expected_arrival'] as const).map(key=><View key={key}>
             {key==='expected_arrival' && <View style={e.divider}/>}
@@ -160,27 +175,32 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
             </Pressable>
           </View>)}
         </View>
-        {!editing && batch && <View style={e.rowWrap}>
-          <View style={{flexGrow:1,flexBasis:136}}>
-            <ActionButton title={tr('採購匯總')} icon="list-outline" disabled={busy}
-              onPress={()=>{close();router.push({pathname:'/procurement',params:{id:batch.id}});}}/>
-          </View>
-          <View style={{flexGrow:1,flexBasis:136}}>
-            <ActionButton title={tr('經營統計')} icon="bar-chart-outline" secondary disabled={busy}
-              onPress={()=>{close();router.push({pathname:'/batch-business',params:{id:batch.id}});}}/>
-          </View>
+        {!editing && batch && <View style={[e.surface,{paddingHorizontal:14}]}>
+          {tools.filter(tool=>!tool.arrivals || tracking).map((tool,index)=><View key={tool.icon}>
+            {index>0 && <View style={e.divider}/>}
+            <Pressable accessibilityRole="button" disabled={busy} accessibilityState={{disabled:busy}}
+              style={({pressed})=>[e.row,{minHeight:48,paddingVertical:9},pressed&&e.pressed]}
+              onPress={()=>{
+                close();
+                router.push({pathname:tool.pathname,params:{id:batch.id,...(tool.arrivals?{mode:'arrivals'}:{})}});
+              }}>
+              <Ionicons name={tool.icon} size={20} color={color.ink} accessible={false}/>
+              <Text style={[e.body,{flex:1}]}>{tool.title}</Text>
+              <Ionicons name="chevron-forward" size={16} color={color.muted} accessible={false}/>
+            </Pressable>
+          </View>)}
         </View>}
         {editing && field && <BatchCalendar key={field} field={field} value={dates[field]} today={today}
           select={day=>{setDates({...dates,[field]:day});setField(undefined);setError('');}}/>}
         {editing && <Text style={invalid?e.error:e.caption}>{invalid?tr('預計到貨日期不能早於截單日期。'):tr('日期選填。截單當日仍可接單，以香港時間為準。')}</Text>}
         {!!error && <ErrorNotice message={trMessage(error)}/>}
         {editing?<ActionButton title={tr('儲存批次')} busy={busy} disabled={!name.trim()||invalid} onPress={()=>void commit()}/>:
-          batch?.archived?<ActionButton title={tr('恢復批次')} busy={busy} onPress={()=>confirm('restore',tr('恢復批次'))}/>:<>
-            <ActionButton title={tr('編輯批次')} secondary icon="create-outline" disabled={busy} onPress={()=>setEditing(true)}/>
-            {expired?<Text style={e.caption}>{tr('截單日期已過，請先更改或清除日期。')}</Text>:
-              <ActionButton title={toggleLabel} secondary disabled={busy} onPress={()=>confirm(batch?.closed?'reopen':'close',toggleLabel)}/>}
+          batch?.archived?<TextAction title={tr('恢復批次')} disabled={busy} onPress={()=>confirm('restore',tr('恢復批次'))}/>:
+          <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
+            {expired?<Text style={[e.caption,{flexGrow:1,flexBasis:160}]}>{tr('截單日期已過，請先更改或清除日期。')}</Text>:
+              <TextAction title={toggleLabel} disabled={busy} onPress={()=>confirm(batch?.closed?'reopen':'close',toggleLabel)}/>}
             <TextAction title={tr('封存批次')} icon="archive-outline" disabled={busy} onPress={()=>confirm('archive',tr('封存批次'))}/>
-          </>}
+          </View>}
         {!editing && batch && <View style={{gap:8}}>
           <SectionHeading title={tr('相關訂單')+(orders?' · '+orders.length:'')} right={batchStatus(batch,today)==='open' &&
             <TextAction title={tr('新增訂單')} icon="add" disabled={busy} onPress={newOrder}/>}/>

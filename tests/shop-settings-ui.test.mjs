@@ -15,7 +15,7 @@ const translations = (preference, system = preference) => i18n.language.initiali
   getItem: async () => preference, setItem: async () => {},
 }, [system]);
 const modules = new Map();
-function ui({ store, pro, changes, alerts = [], backup, orderId, devicePreferences } = {}) {
+function ui({ store, pro, changes, alerts = [], backup, orderId, mode, devicePreferences } = {}) {
   const paths = [], opened = [];
   const router = { push: path => paths.push(path), replace: path => paths.splice(-1, 1, path) };
   let hooks;
@@ -37,7 +37,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId, devicePreferenc
       ActionSheetIOS:{showActionSheetWithOptions:(...args)=>alerts.push(args)}, Alert: { alert: (...args) => alerts.push(args) }, Platform: { OS: 'ios' }, StyleSheet: { create: value => value, hairlineWidth: 1 },
       useWindowDimensions: () => ({ fontScale: 2 }), Linking: { openURL: async url => { opened.push(url); } } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView', useSafeAreaInsets: () => ({ bottom: 34 }) },
-    'expo-router': { useFocusEffect: fn=>hooks.effect(fn,[]), usePreventRemove:()=>{}, useLocalSearchParams: () => ({id:orderId}), useRouter: () => router, Stack: { Screen: 'StackScreen' }, Tabs: { Screen: 'TabScreen' } },
+    'expo-router': { useFocusEffect: fn=>hooks.effect(fn,[]), usePreventRemove:()=>{}, useLocalSearchParams: () => ({id:orderId,mode}), useRouter: () => router, Stack: { Screen: 'StackScreen' }, Tabs: { Screen: 'TabScreen' } },
     'expo-status-bar': { StatusBar: 'StatusBar' },
     'expo-constants': { expoConfig: { extra: { legal: require('../config/release.json') } } },
     '@expo/vector-icons/Ionicons': 'Ionicons',
@@ -1258,4 +1258,45 @@ test('[160 A7] batch overview filters, navigates and switches currency without m
   alerts.pop()[1](0);
   assert.match(content(header()),/Settled: 1/);
   assert.equal(list().data.length,2);
+});
+
+test('batch shortcuts use the selected batch, respect tracking and keep editing separate',async()=>{
+  await translations('zh-HK');
+  const batch={shop_id:'shop',id:'winter',name:'Winter',closed:0,archived:0};
+  const changes={version:1};
+  let enabled=false;
+  const store={listBatches:async()=>({shopId:'shop',rows:[batch]}),batchOrders:async()=>[],
+    getShopArrivalSettings:async()=>({shopId:'shop',enabled})};
+  const screen=ui({store,changes});
+  const render=screen.mount(screen.load('app/(tabs)/batches.tsx').default);
+  render();await settle();
+  const list=find(render(),node=>node.type==='FlatList').props;
+  list.renderItem({item:batch}).props.onPress();
+  const sheet=find(render(),node=>node.type.name==='BatchSheet');
+  const detail=screen.mount(sheet.type,sheet.props);
+  detail();await settle();
+  assert.equal(button(detail(),'到貨管理'),undefined);
+  assert.ok(button(detail(),'批次收支'));
+  enabled=true;changes.version++;
+  detail();await settle();
+  await i18n.language.select('en');
+  for(const label of ['Purchase summary','Manage arrivals','Batch finances'])button(detail(),label).props.onPress();
+  assert.deepEqual(screen.paths.map(p=>[p.pathname,p.params.id,p.params.mode]),[
+    ['/procurement','winter',undefined],['/procurement','winter','arrivals'],['/batch-business','winter',undefined]]);
+  title(detail(),'Edit').props.onPress();
+  assert.equal(button(detail(),'Batch finances'),undefined);
+});
+
+test('arrival shortcut prioritises pending items and allows returning to all products',async()=>{
+  await translations('zh-HK');
+  const source={name:'Winter',tracking:true,archived:false,lines:['pending','arrived',null].map((status,i)=>({
+    status,name:'Item '+i,variant:'',quantity:1,orderId:'order',payment:'paid'}))};
+  const screen=ui({store:{batchProcurement:async()=>source},orderId:'winter',mode:'arrivals'});
+  const render=screen.mount(screen.load('app/procurement.tsx').default);
+  render();await settle();
+  const list=()=>find(render(),node=>node.type==='FlatList').props;
+  assert.equal(find(render(),n=>n.type==='StackScreen').props.options.title,'到貨管理');
+  assert.deepEqual(Array.from(list().data,p=>p.name),['Item 0']);
+  find(list().ListHeaderComponent,n=>n.props.label==='只看未到貨').props.toggle();
+  assert.equal(list().data.length,3);
 });

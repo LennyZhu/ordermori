@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useApp } from '../src/AppProvider';
 import { loadNativeClipboardWriter } from '../src/data/paymentClipboardNative';
@@ -34,13 +34,14 @@ function Toggle({label,checked,toggle}:{label:string;checked:boolean;toggle:()=>
 
 export default function Procurement(){
   useLanguage();
-  const {id}=useLocalSearchParams<{id:string}>();
+  const {id,mode}=useLocalSearchParams<{id:string;mode?:string}>();
+  const arrivals=mode==='arrivals';
   const {store,version}=useApp();
   const router=useRouter();
   const [snapshot,setSnapshot]=useState<{id:string;version:number;source:ProcurementSource}>();
   const [error,setError]=useState(''),[retry,setRetry]=useState(0);
   const [search,setSearch]=useState(''),[expanded,setExpanded]=useState('');
-  const [paidOnly,setPaidOnly]=useState(false),[pendingOnly,setPendingOnly]=useState(false);
+  const [paidOnly,setPaidOnly]=useState(false),[pendingFilter,setPendingOnly]=useState<boolean>();
   const saving=useRef(false);
   const [updating,setUpdating]=useState(false);
   const [copying,setCopying]=useState(false);
@@ -57,10 +58,12 @@ export default function Procurement(){
   // Keep the list mounted across Store updates to preserve scroll position.
   const source=snapshot?.id===id?snapshot.source:undefined;
   const refreshing=snapshot?.version!==version;
+  const pendingOnly=pendingFilter??(arrivals && !!source?.tracking && source.lines.some(line=>line.status==='pending'));
   const summary=useMemo(()=>source && procurement(source,{search,paidOnly,pendingOnly}),[source,search,paidOnly,pendingOnly]);
   if(error)return <View style={e.content}><ErrorNotice message={trMessage(error)} retry={()=>{setError('');setRetry(n=>n+1);}}/></View>;
   if(!source || !summary)return <Loading/>;
   const tracking=source.tracking;
+  const screenTitle=arrivals && tracking?tr('到貨管理'):tr('採購匯總');
   const canUpdate=tracking && !source.archived;
   const counts=summary.progress;
   const total=counts.pending+counts.arrived+counts.out_of_stock+counts.untracked;
@@ -98,16 +101,17 @@ export default function Procurement(){
       const fresh=await store.batchProcurement(id);
       if(fresh.tracking!==tracking || text!==procurementText(procurement(fresh,{search,paidOnly,pendingOnly}).products)){
         setRetry(n=>n+1);
-        Alert.alert(tr('採購匯總'),tr('資料已變更，請重新核對。'));
+        Alert.alert(screenTitle,tr('資料已變更，請重新核對。'));
         return;
       }
       if(!await loadNativeClipboardWriter()(text))throw new Error();
-      Alert.alert(tr('採購匯總'),tr('已複製商品、規格及數量。'));
+      Alert.alert(screenTitle,tr('已複製商品、規格及數量。'));
     }catch{
-      Alert.alert(tr('採購匯總'),tr('暫時無法使用系統剪貼簿，請稍後再試。'));
+      Alert.alert(screenTitle,tr('暫時無法使用系統剪貼簿，請稍後再試。'));
     }finally{setCopying(false);}
   }
   return <SafeAreaView edges={['left','right','bottom']} style={s.page}>
+    <Stack.Screen options={{title:screenTitle}}/>
     <FlatList data={summary.products} keyExtractor={item=>item.key} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
       pointerEvents={refreshing?'none':'auto'} contentContainerStyle={[e.content,{gap:10}]}
       ListHeaderComponent={<View style={{gap:8}}>
@@ -117,7 +121,7 @@ export default function Procurement(){
             accessibilityLabel={tr('搜尋商品名稱或規格')} leading={<Ionicons name="search-outline" color={color.muted} size={18}/>}/>
           <View style={e.rowWrap}>
             <Toggle label={tr('只看已付款')} checked={paidOnly} toggle={()=>setPaidOnly(v=>!v)}/>
-            {tracking && <Toggle label={tr('只看未到貨')} checked={pendingOnly} toggle={()=>setPendingOnly(v=>!v)}/>}
+            {tracking && <Toggle label={tr('只看未到貨')} checked={pendingOnly} toggle={()=>setPendingOnly(!pendingOnly)}/>}
           </View>
           <Text style={e.caption}>{!tracking?tr('統計待履約訂單的訂購數量。'):pendingOnly?
             tr('只計待履約訂單中標記為未到貨的商品，不含未追蹤商品。'):tr('統計待履約訂單的訂購數量，包含已到貨及斷貨商品。')}</Text>
