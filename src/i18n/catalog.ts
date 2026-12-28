@@ -31,7 +31,7 @@ export const catalog = [
   {"id":"procurementCopied","zh":"已複製商品、規格及數量。","en":"Products, variants and quantities copied."},
   {"id":"procurementEmpty","zh":"此批次暫無待履約的商品。","en":"No items awaiting fulfillment in this batch."},
   {"id":"procurementNoMatch","zh":"找不到符合條件的商品。","en":"No items match these filters."},
-  {"id": "batchLinksImpact", "zh": "將取代或移除 %{v0} 筆訂單批次關聯。", "en": "Order batch links to replace or remove: %{v0}."},
+  {"id": "batchLinksImpact", "zh": "將新增、變更或移除 %{v0} 筆訂單批次關聯。", "en": "Order batch links to add, change or remove: %{v0}."},
   {"id": "batchPick", "zh": "選擇批次", "en": "Choose batch"},
   {"id": "batchNone", "zh": "不加入批次", "en": "No batch"},
   {"id": "batchOptional", "zh": "批次（選填）", "en": "Batch (optional)"},

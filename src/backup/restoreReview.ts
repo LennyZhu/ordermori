@@ -102,7 +102,12 @@ export function managementImpact(local: BackupData, incoming: BackupData): Manag
     return !next || Object.keys(row).some(key=>row[key]!==next[key]);
   }).length;
   const changedLinks=compare(local.order_batches,incoming.order_batches,['shop_id','order_id'],'batch_id');
-  const batchLinks=changedLinks.removed+changedLinks.replaced;
+  // A never-assigned order has no link row. Count a new assignment on that
+  // order, but not a link imported together with a completely new order.
+  const priorLinks=new Set(local.order_batches.map(row=>row.order_id));
+  const addedLinks=incoming.order_batches.filter(row=>row.batch_id!==null &&
+    priorOrders.has(row.order_id) && !priorLinks.has(row.order_id)).length;
+  const batchLinks=changedLinks.removed+changedLinks.replaced+addedLinks;
   const total = batchLinks + batches + logistics + drafts + costOrders.size + affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
   return Object.freeze({ arrivals,notes,settings,...(batchLinks?{batchLinks}:{}),...(batches?{batches}:{}),...(logistics?{logistics}:{}),...(drafts?{drafts}:{}),...(costOrders.size?{costs:costOrders.size}:{}),...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
 }
