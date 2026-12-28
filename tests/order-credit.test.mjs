@@ -1,3 +1,4 @@
+import { arrivalMessage } from '../src/domain/arrivalNotice.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -307,4 +308,25 @@ for(const applied of [40,100]) test('[160 A7] batch credit '+applied+' counts sa
   const balance=await account(),r=await read();
   assert.deepEqual([r.refund,r.net,r.excluded],[100*unit,0,0]);
   assert.deepEqual(await account(),balance);
+});
+
+for(const code of ['HKD','CNY','TWD','JPY','KRW']) test('[160 A8] '+code+' arrival shows only remaining order balance',async t=>{
+  const {s,c,unit,create,change,account}=await setup(t,code,26);
+  await s.saveShopArrivalSettings(c.shop_id,0,true);
+  const id=await create(40*unit);
+  const target={orderId:id,orderRevision:1,settingsRevision:1};
+  await s.startOrderArrivalTracking(target);
+  await s.markPendingArrived(target,(await s.getOrderArrivals(id)).items);
+  const lines=(await s.getOrderArrivals(id)).items;
+  const before=await account();
+  const notice=await s.getArrivalNotice(target,lines);
+  assert.equal(notice.due,60*unit);
+  const text=arrivalMessage(notice,'en');
+  assert.ok(text.includes('Order balance: '+code));
+  assert.ok(text.includes(unit===1?'60\n':'60.00\n'));
+  assert.doesNotMatch(text,/110|SECRET|PRIVATE/);
+  assert.deepEqual(await account(),before);
+  await change(id,'mark_paid');
+  await assert.rejects(s.getArrivalNotice(target,lines),{code:'conflict'});
+  assert.equal((await s.getArrivalNotice({...target,orderRevision:2},lines)).due,null);
 });

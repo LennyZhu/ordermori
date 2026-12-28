@@ -1,3 +1,5 @@
+import { ArrivalNoticeAction } from './ShippingNoticeAction';
+import { canNotifyArrival } from '../domain/arrivalNotice';
 import { itemLabel } from '../domain/variant';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -32,14 +34,17 @@ const styles = StyleSheet.create({
   pill: {flexDirection:'row',alignItems:'center',gap:4,paddingHorizontal:10,paddingVertical:4,borderRadius:14,maxWidth:'100%'},
 });
 
-export function ArrivalProgress({summary,onBatch,busy}: {onBatch?:()=>void;busy?:boolean;summary: Pick<Arrivals,'total'|'arrived'|'pending'|'out_of_stock'|'untracked'>}) {
+export function ArrivalProgress({summary,onBatch,busy,notice}: {notice?:React.ReactNode;onBatch?:()=>void;busy?:boolean;summary: Pick<Arrivals,'total'|'arrived'|'pending'|'out_of_stock'|'untracked'>}) {
   if (summary.total === summary.untracked) return <Text style={e.caption}>{tr('未追蹤到貨')}</Text>;
   const states = (['arrived','pending','out_of_stock','untracked'] as const)
     .filter(key => key !== 'untracked' || summary.untracked > 0);
   return <View style={{gap:6,marginVertical:4}}>
     <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
       <Text style={e.fieldLabel}>{tr('到貨進度')}</Text>
-      {onBatch && <TextAction title={tr('批量到貨')} disabled={busy} onPress={onBatch} />}
+      <View style={e.rowWrap}>
+        {onBatch && <TextAction title={tr('批量到貨')} disabled={busy} onPress={onBatch} />}
+        {notice}
+      </View>
     </View>
     <View style={styles.track} accessible={false}>
       {states.filter(key=>summary[key]>0).map(key=><View key={key}
@@ -126,7 +131,10 @@ export function useArrivalControls(id: string, order?: Order, inconsistent = fal
   const header = <>
     {enabled && current && <View style={{gap:4}}>
       <ArrivalProgress summary={current} busy={busy} onBatch={permissions?.arrival && current.pending>0
-        ? ()=>apply('batch') : undefined} />
+        ? ()=>apply('batch') : undefined}
+        notice={permissions?.arrival && order && !error && canNotifyArrival(order,current) &&
+          <ArrivalNoticeAction key={id} disabled={busy} items={current.items}
+            target={{orderId:id,orderRevision:current.orderRevision,settingsRevision:current.settings.revision}}/>}/>
       {current.untracked>0 && permissions?.arrival && <TextAction disabled={busy}
         title={current.untracked===current.total ? tr('開始追蹤本單') : tr('追蹤其餘商品')}
         icon="cube-outline" onPress={()=>apply('start')} />}

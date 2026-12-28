@@ -1300,3 +1300,38 @@ test('arrival shortcut prioritises pending items and allows returning to all pro
   find(list().ListHeaderComponent,n=>n.props.label==='只看未到貨').props.toggle();
   assert.equal(list().data.length,3);
 });
+
+test('[160 A8] arrival controls preview, copy and share only the reviewed text, blocking stale updates',async t=>{
+  await translations('zh-HK');
+  const f=await fixture(),s=f.store;
+  t.after(()=>f.db.close());
+  const {shopId}=await s.getShopArrivalSettings();
+  await s.saveShopArrivalSettings(shopId,0,true);
+  const id=await order(f),detail=await s.getOrder(id);
+  const changes={version:1},screen=ui({store:s,changes});
+  const {useArrivalControls,ArrivalProgress}=screen.load('src/ui/OrderManagement.tsx');
+  const controls=screen.mount(()=>useArrivalControls(id,detail.order));
+  const entry=()=>find(ArrivalProgress(find(controls().header,n=>n.type===ArrivalProgress).props),
+    n=>n.type?.name==='ArrivalNoticeAction');
+  controls();await settle();
+  assert.equal(entry(),undefined);
+  const target={orderId:id,orderRevision:1,settingsRevision:1};
+  const [item]=(await s.getOrderArrivals(id)).items;
+  await s.setItemArrivalStatus(target,item.id,1,'arrived');
+  changes.version++;controls();await settle();
+  const render=screen.mount(entry().type,entry().props);
+  await title(render(),'到貨通知').props.onPress();
+  assert.match(content(render()),/已全部到貨/);
+  assert.equal(screen.opened.length,0);
+  button(render(),'English').props.onPress();
+  const text=find(render(),n=>n.type==='Text' && content(n).includes('All your items have arrived')).props.children;
+  const copy=title(render(),'複製到貨通知').props.onPress;
+  await Promise.all([copy(),copy()]);
+  await title(render(),'分享到貨通知').props.onPress();
+  assert.equal(screen.opened[0],text);
+  assert.deepEqual({...screen.opened[1]},{message:text});
+  await s.setItemArrivalStatus(target,item.id,2,'out_of_stock');
+  await title(render(),'分享到貨通知').props.onPress();
+  assert.equal(screen.opened.length,2);
+  assert.doesNotMatch(content(render()),/All your items have arrived/);
+});

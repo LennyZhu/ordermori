@@ -1,5 +1,6 @@
 import { verifiedReadyOrders } from './readyOrders.ts';
 import { planBatchArrival, type BatchArrivalPlan, type ProcurementLine, type ProcurementSource } from '../domain/procurement.ts';
+import { canNotifyArrival, type ArrivalNotice } from '../domain/arrivalNotice.ts';
 import { canNotifyShipment } from '../domain/shippingNotice.ts';
 import type { ShippingNotice } from '../domain/shippingNotice.ts';
 import { BATCH_MIGRATION, ORDER_BATCH_MIGRATION, batchStatus, unavailableBatch, batchRef, type BatchRef, batchConflict, validateBatch, type Batch, type BatchAction, type BatchInput } from './batches.ts';
@@ -15,7 +16,7 @@ import { PREPAYMENT_MIGRATION, postEntry, readAccounts } from './prepayments.ts'
 import type { Posting } from './prepayments.ts';
 import { CUSTOMER_MIGRATION, validateCustomer } from './customers.ts';
 import type { Customer, CustomerInput } from './customers.ts';
-import { eligibleCancellation, REMOVAL_MIGRATION, visibleOrder } from './cancelledOrders.ts';
+import { validOrderHistory, eligibleCancellation, REMOVAL_MIGRATION, visibleOrder } from './cancelledOrders.ts';
 import { ARRIVAL_MIGRATION } from './arrivalMigration.ts';
 import { currencyOrderToInput, currencyOrderInput, assertHkdRecord, assertLegacyCurrency, assertPaymentCurrency, currencyContext, currencyError, currencyUnavailable, captureCurrencyInput, captureCurrencyDraft, evaluateCurrencyOrder, pristineCurrencyDraft, untouchedDraft, supportedCurrency, resetDraftCurrency, paymentSupportsCurrency } from '../domain/currencyOrder.ts';
 import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail, CurrencyHomeData } from '../domain/currencyOrder.ts';
@@ -1420,6 +1421,34 @@ export class OrderStore {
         return result;
       });
     });
+  }
+  async getArrivalNotice(target:ArrivalTarget,expected:readonly ArrivalItem[]):Promise<ArrivalNotice>{
+    const {orderId:id,orderRevision,settingsRevision}=target;
+    const snapshot=expected.map(item=>({...item}));
+    return this.enqueue(()=>this.atomic(async()=>{
+      const order=await this.managementOrder(id,orderRevision);
+      const config=await settings(this.db,order.shop_id);
+      const live=await arrivalItems(this.db,order);
+      if(!config.enabled || !canNotifyArrival(order,live))
+        throw new DomainError('state','目前沒有可發送的到貨通知。');
+      if(config.revision!==settingsRevision || live.items.length!==snapshot.length || live.items.some((item,i)=>
+        item.id!==snapshot[i].id || item.status!==snapshot[i].status || item.revision!==snapshot[i].revision))conflict();
+      const history=await this.lifecycleHistory(id);
+      if(!validOrderHistory(order,history,'active') || history.some(event=>event.axis==='fulfillment'))
+        throw new DomainError('locked',financialProtectionMessage);
+      const items=await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position',[id,order.shop_id]);
+      const prefs=await this.db.first<{output_locale:string}>(
+        'SELECT output_locale FROM notice_preferences WHERE order_id=? AND shop_id=?',[id,order.shop_id]);
+      return {
+        shop:order.shop_name_snapshot,number:order.order_number,pickup:order.shipping_method==='pickup',
+        preferredLocale:isNoticeLocale(prefs?.output_locale)?prefs.output_locale:null,
+        currency:currencyContext(order).currency,
+        due:order.payment_status==='paid'?null:order.total_cents-(order.prepaid_minor??0),
+        lines:items.map((item,i)=>({
+          label:itemLabel(item.name_snapshot,item.variant_snapshot),quantity:item.quantity,status:live.items[i].status,
+        })),
+      };
+    }));
   }
   // Recheck eligibility and logistics before sharing shipment details.
   async getShippingNotice(id:string,orderRevision:number,logisticsRevision:number):Promise<ShippingNotice> {
