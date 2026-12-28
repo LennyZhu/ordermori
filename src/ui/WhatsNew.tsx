@@ -9,7 +9,7 @@ import { color, s } from './common';
 import { ActionButton, TextAction, e } from './editorial';
 
 // Change only for a new feature tour. Patch builds share the same acknowledgement.
-const seenKey = 'ordermori.whats-new.1.5';
+const seenKey = 'ordermori.whats-new.1.6';
 let shownThisSession = false;
 
 function rememberPresentation() {
@@ -35,8 +35,9 @@ export function FirstLook() {
 export function WhatsNew({ automatic = false, close }: { automatic?: boolean; close: () => void }) {
   useLanguage();
   const tips = [
-    { icon: 'cube-outline', title: tr('商品到貨追蹤'), body: tr('在「我的店舖」的設定開啟追蹤，就能逐項標記到貨或斷貨。') },
-    { icon: 'stats-chart-outline', title: tr('成本及利潤'), body: tr('在訂單詳情記錄商品和運費成本，再到「經營」按日期查看利潤。') },
+    { icon: 'document-text-outline', title: tr('訂單通知'), body: tr('未選收款方式也能分享商品、規格和金額，讓客人先核對訂單。') },
+    { icon: 'cube-outline', title: tr('商品到貨追蹤'), body: tr('新店舖預設開啟追蹤，升級後沿用原設定。可在「店舖」→「設定」切換，按規格標記到貨或斷貨，再分享通知。') },
+    { icon: 'checkmark-circle-outline', title: tr('可發貨／交付'), body: tr('在「訂單」找出已付款、全部到貨而尚未寄出或面交的訂單。') },
   ] as const;
   return <Modal visible presentationStyle="pageSheet" animationType="slide" onShow={rememberPresentation} onRequestClose={close}>
     <SafeAreaView style={s.page}>
@@ -47,10 +48,10 @@ export function WhatsNew({ automatic = false, close }: { automatic?: boolean; cl
         </View>
         <Text accessibilityRole="header" style={e.pageTitle}>{tr('新功能介紹')}</Text>
         <View style={[e.surface, e.inset, { padding: 20 }]}>
-          <Ionicons name="logo-paypal" color={color.ink} size={32} accessible={false} />
-          <Text accessibilityRole="header" style={e.sectionTitle}>{tr('用 PayPal 收款')}</Text>
-          <Text style={e.body}>{tr('開單時，在「本次收款方式」選擇 PayPal，貼上本單的收款連結。')}</Text>
-          <Text style={e.caption}>{tr('請在 PayPal 核對收款人、金額及幣種，到帳後手動確認。')}</Text>
+          <Ionicons name="layers-outline" color={color.ink} size={32} accessible={false} />
+          <Text accessibilityRole="header" style={e.sectionTitle}>{tr('按批次管理團購和代購')}</Text>
+          <Text style={e.body}>{tr('到「批次」新增一團，填上截單和預計到貨日期。開單時選擇批次，為商品填上顏色、尺碼等規格。')}</Text>
+          <Text style={e.caption}>{tr('「採購匯總」按商品和規格合計件數。「批次收支」按貨幣分開顯示銷售額和利潤。')}</Text>
         </View>
         <Text accessibilityRole="header" style={e.sectionTitle}>{tr('你也可以試試')}</Text>
         {tips.map(tip => <View key={tip.icon} style={[e.row, { alignItems: 'flex-start', gap: 14 }]}>

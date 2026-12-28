@@ -6,7 +6,9 @@ import { currencyOrderInput } from '../src/domain/currencyOrder.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { fixture, order, DATE } from './helpers/notice-bilingual.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { OrderStore } from '../src/data/store.ts';
+import { fixture, order, DATE, port } from './helpers/notice-bilingual.mjs';
 import { toInput } from '../src/domain/model.ts';
 import { readBackupData, replaceData, validateDataAsync } from '../src/backup/data.ts';
 
@@ -481,4 +483,40 @@ test('[131] v17 failed migration leaves a usable v16 database with no partial re
   assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_master WHERE name='removed_order'").get().n,0);
   await assert.rejects(s.manageCancelledOrder(id,2,'remove'),locked);
   assert.deepEqual(await readBackupData(f.adapter),before);
+});
+
+async function freshShop(t){
+  const db=new DatabaseSync(':memory:'),adapter=port(db);
+  t.after(()=>db.close());
+  const store=new OrderStore(adapter,randomUUID,()=>DATE);
+  await store.initializeForApp();
+  return {store,adapter};
+}
+
+test('[160] new shop tracks new items by default and remembers manual opt-out across restarts',async t=>{
+  const f=await freshShop(t),s=f.store;
+  const initial=await s.getShopArrivalSettings();
+  assert.equal(initial.enabled,true);
+  assert.equal(initial.revision,1);
+  const id=await order(f,{count:2});
+  assert.equal((await s.getOrderArrivals(id)).pending,2);
+  await s.saveShopArrivalSettings(initial.shopId,initial.revision,false);
+  const reopened=new OrderStore(f.adapter,randomUUID,()=>DATE);
+  await reopened.initializeForApp();
+  assert.equal((await reopened.getShopArrivalSettings()).enabled,false);
+  assert.equal((await reopened.getOrderArrivals(id)).pending,2);
+  const second=await order({store:reopened});
+  assert.equal((await reopened.getOrderArrivals(second)).untracked,1);
+});
+
+test('[160] upgrade and restore preserve an existing shop without a tracking preference',async t=>{
+  const old=await setup(t,23),id=await order(old);
+  await old.store.initializeForApp();
+  assert.equal((await old.store.getShopArrivalSettings()).enabled,false);
+  const fresh=await freshShop(t),incoming=await readBackupData(old.adapter,webFinancialDigest);
+  const review=await reviewRestore(await readBackupData(fresh.adapter,webFinancialDigest),incoming,webFinancialDigest);
+  await replaceData(fresh.adapter,incoming,randomUUID(),randomUUID(),DATE,undefined,webFinancialDigest,{review,confirmed:true});
+  await fresh.store.initializeForApp();
+  assert.equal((await fresh.store.getShopArrivalSettings()).enabled,false);
+  assert.equal((await fresh.store.getOrderArrivals(id)).untracked,1);
 });

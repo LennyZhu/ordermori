@@ -764,9 +764,9 @@ test('[UI FIX2] compact order statuses omit only active and retain cancellation'
   assert.deepEqual(labels('cancelled',true),labels('cancelled',false));
 });
 
-test('[150] first look is acknowledged only on display, then stays dismissed across restarts', async()=>{
+test('[160] first look is acknowledged only on display, then stays dismissed across restarts', async()=>{
   await translations('zh-HK');
-  const values=new Map([['ordermori.whats-new.1.4','seen']]);
+  const values=new Map([['ordermori.whats-new.1.5','seen']]);
   const devicePreferences={getItem:async key=>values.get(key)??null,setItem:async(key,value)=>values.set(key,value)};
   const screen=ui({devicePreferences});
   const first=screen.mount(screen.load('src/ui/WhatsNew.tsx').FirstLook);
@@ -778,6 +778,7 @@ test('[150] first look is acknowledged only on display, then stays dismissed acr
   assert.equal(values.size,1);
   render().props.onShow();
   assert.equal(values.get('ordermori.whats-new.1.5'),'seen');
+  assert.equal(values.get('ordermori.whats-new.1.6'),'seen');
   title(render(),'略過').props.onPress();
   assert.equal(first(),null);
   const restart=ui({devicePreferences});
@@ -786,7 +787,7 @@ test('[150] first look is acknowledged only on display, then stays dismissed acr
   assert.equal(again(),null);
 });
 
-test('[150] settings replays the bilingual guide and closes without navigation',async()=>{
+test('[160] settings replays the bilingual guide and closes without navigation',async()=>{
   for(const locale of ['en','zh-HK']){
     await translations(locale);
     const screen=ui({devicePreferences:{setItem:async()=>{}}});
@@ -797,9 +798,11 @@ test('[150] settings replays the bilingual guide and closes without navigation',
       const sheet=find(settings(),n=>n.type.name==='WhatsNew');
       const guide=screen.mount(sheet.type,sheet.props)();
       guide.props.onShow();
-      assert.match(content(guide),/PayPal/);
+      assert.match(content(guide),zh?/採購匯總/:/Purchase summary/);
+      assert.match(content(guide),zh?/批次收支/:/Batch finances/);
+      assert.match(content(guide),zh?/訂單通知/:/Order Summary/);
       assert.match(content(guide),zh?/商品到貨追蹤/:/Item Arrival Tracking/);
-      assert.match(content(guide),zh?/成本及利潤/:/Costs & profit/);
+      assert.match(content(guide),zh?/可發貨／交付/:/Ready to fulfil/);
       title(guide,zh?'完成':'Done').props.onPress();
       assert.equal(find(settings(),n=>n.type.name==='WhatsNew'),undefined);
     }

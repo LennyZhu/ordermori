@@ -1,5 +1,11 @@
 # OrderMori 发布记录
 
+## 1.6.0 · 发布准备
+
+2026-12-28（香港时间）准备 iOS **1.6.0（Build 7）**。支持团购与代购批次、商品规格、采购汇总、批次到货和收支、可发货筛选、订单与到货通知。SQLite v26，Backup Manifest v1。自动化测试 960/960 通过。待构建、TestFlight 验收、送审及发布。
+
+[双语更新说明、验证与发布清单](RELEASE_1_6_0.md)
+
 ## 1.5.0 · 已上线
 
 2026-12-27 09:10:15（香港时间）[香港 App Store](https://apps.apple.com/hk/app/id6828760365) 正式上线 **1.5.0（Build 6）**。新增 PayPal 逐单收款链接、新功能介绍、复制订单、多份草稿、物流资料与发货通知，精简备份页面。SQLite v23，Backup Manifest v1。自动化测试 877/877 通过。TestFlight 真机验收通过，Apple 审核通过。

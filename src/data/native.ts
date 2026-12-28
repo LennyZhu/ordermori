@@ -26,7 +26,7 @@ export function openStore(): Promise<OrderStore> {
     const database = await openDatabaseAsync('ordermori.db', { useNewConnection: true });
     const store = new OrderStore(databasePort(database), randomUUID, undefined, verifyPaymentAsset, proEntitlements, paymentLinkRuntime);
     try {
-      await store.initialize();
+      await store.initializeForApp();
       const state = await database.getFirstAsync<{ media_generation: string }>('SELECT media_generation FROM backup_state WHERE id=1');
       if (!state) throw new Error('Missing backup state');
       setMediaGeneration(state.media_generation);

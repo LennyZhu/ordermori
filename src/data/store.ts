@@ -130,10 +130,14 @@ export class OrderStore {
     if (!state) throw new DomainError('data', '本機檔案設定不完整，未清除任何資料。');
     return state;
   }
-  async initialize(options: { activateQuota?: boolean } = {}) {
+  initializeForApp() {
+    return this.initialize({ trackNewShop: true });
+  }
+  async initialize(options: { activateQuota?: boolean; trackNewShop?: boolean } = {}) {
     return this.enqueue(async () => {
       await this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       let version = 0;
+      let newShopId: string | undefined;
       let applyingNoticeMigration = false;
       await this.atomic(async () => {
         // Read after acquiring the write lock so another connection cannot
@@ -149,6 +153,7 @@ export class OrderStore {
         if (!await this.db.first('SELECT id FROM app_state WHERE id=1')) {
           if (version !== 0) throw new DomainError('data', '既有本機檔案設定缺失；不會重設店舖或免費額度。');
           const shopId = this.newId();
+          newShopId = shopId;
           await this.db.run('INSERT INTO shops(id,name,description,updated_at) VALUES(?,?,?,?)', [shopId, '', '', this.now()]);
           await this.db.run('INSERT INTO app_state(id,profile_id,active_shop_id) VALUES(1,?,?)', [this.newId(), shopId]);
         }
@@ -219,6 +224,12 @@ export class OrderStore {
         if(activeVersion===BATCH_MIGRATION.version){
           await this.db.exec(ORDER_BATCH_MIGRATION.sql);
           await this.db.exec(`PRAGMA user_version=${ORDER_BATCH_MIGRATION.version}`);
+        }
+        // Seed only the shop created by this initialization. A missing preference
+        // in an existing database or legacy backup still means tracking was off.
+        if (newShopId && options.trackNewShop) {
+          await this.db.run(`INSERT INTO shop_arrival_settings(shop_id,enabled,revision,updated_at)
+            VALUES(?,1,1,?) ON CONFLICT(shop_id) DO NOTHING`, [newShopId, this.now()]);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
