@@ -1,5 +1,9 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {"id":"readyOrders","zh":"可發貨／交付","en":"Ready to fulfil"},
+  {"id":"readyOrdersHint","zh":"已付款、全部到貨，尚未寄出或面交。","en":"Paid in full, all items arrived, awaiting shipment or pickup."},
+  {"id":"readyShip","zh":"可發貨","en":"Ready to ship"},
+  {"id":"readyPickup","zh":"可面交","en":"Ready for pickup"},
   {"id":"batchArrivalLocked","zh":"此批次目前不可修改到貨資料。","en":"Arrivals cannot be updated for this batch right now."},
   {"id":"batchArriveProduct","zh":"標記到貨","en":"Mark arrived"},
   {"id":"batchStockOut","zh":"標記斷貨","en":"Mark out of stock"},

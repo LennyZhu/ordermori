@@ -271,3 +271,21 @@ test('batch assignment and full credit commit together, including failures after
   await s.assignBatch(orderId,(await s.getCurrencyOrder(orderId)).order.revision,1,{id,revision:3},null);
   assert.equal((await account()).balance,5000);
 });
+
+for(const currency of ['HKD','CNY','TWD','JPY','KRW']) test('ready orders respect full and partial prepayment in '+currency,async t=>{
+  for(const full of [true,false]){
+    const {s,unit,create,change,account}=await setup(t,currency,26);
+    await s.saveShopArrivalSettings('synthetic-shop',0,true);
+    const id=await create((full?100:40)*unit);
+    const snapshot=await s.getOrderArrivals(id);
+    await s.markPendingArrived({orderId:id,orderRevision:snapshot.orderRevision,settingsRevision:1},snapshot.items);
+    const ready=async()=> (await s.getArrivalSummaries(true)).get(id).ready;
+    assert.equal(await ready(),full);
+    if(!full)await change(id,'mark_paid');
+    assert.equal(await ready(),true);
+    assert.equal((await account()).balance,(full?50:110)*unit);
+    await change(id,'refund');
+    assert.equal(await ready(),false);
+    assert.equal((await account()).balance,150*unit);
+  }
+});

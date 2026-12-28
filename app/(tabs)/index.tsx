@@ -19,7 +19,14 @@ import { ActionButton, CompactField, OrderStates, SectionHeading, TextAction, e 
 import type { CurrencyHomeData } from '../../src/domain/currencyOrder';
 import { orderMoney } from '../../src/ui/currencyPresentation';
 
-const filters: Filter[] = ['all', 'unpaid', 'fulfillment', 'completed', 'refunded', 'cancelled'];
+type ListFilter=Filter|'ready';
+const filters: ListFilter[] = ['all', 'unpaid', 'fulfillment', 'ready', 'completed', 'refunded', 'cancelled'];
+function filterLabel(value:ListFilter){
+  return value==='ready'?tr('可發貨／交付'):t(value);
+}
+function readyLabel(shipping:string){
+  return shipping==='pickup'?tr('可面交'):tr('可發貨');
+}
 export default function OrdersScreen() {
   const pro = usePro();
   useLanguage();
@@ -29,8 +36,11 @@ export default function OrdersScreen() {
   const insets = useSafeAreaInsets();
   const expandedHeader = fontScale > 1.3 || width - insets.left - insets.right < 350;
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
-  const [data, setData] = useState<CurrencyHomeData | null>(null);
+  const [filter, setFilter] = useState<ListFilter>('all');
+  const readyOnly=filter==='ready';
+  const orderFilter=readyOnly?'fulfillment':filter;
+  const [verifiedVersion,setVerifiedVersion]=useState<number>();
+  const [data, setData] = useState<(CurrencyHomeData & {query:{version:number;search:string;filter:Filter}}) | null>(null);
   const [summaries, setSummaries] = useState<Map<string,ArrivalSummary> | null>(null);
   const [arrivalFilter,setArrivalFilter] = useState<ArrivalFilter>('all');
   const [summaryError,setSummaryError] = useState('');
@@ -41,19 +51,29 @@ export default function OrdersScreen() {
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
-    store.getArrivalSummaries().then(rows => { if (active) { setSummaries(rows); if (!rows) setArrivalFilter('all'); setSummaryError(''); } })
-      .catch((cause: unknown) => { if (active) { setSummaries(null); setSummaryError(errorMessage(cause)); } });
+    store.getArrivalSummaries(readyOnly).then(rows=>{
+      if(!active)return;
+      setSummaries(rows);
+      setVerifiedVersion(readyOnly && rows?version:undefined);
+      if(!rows){
+        setArrivalFilter('all');
+        if(readyOnly)setFilter('all');
+      }
+      setSummaryError('');
+    }).catch((cause:unknown)=>{
+      if(active){setSummaries(null);setVerifiedVersion(undefined);setSummaryError(errorMessage(cause));}
+    });
     return () => { active = false; };
-  }, [store,version,retry]);
+  }, [store,version,retry,readyOnly]);
   useEffect(() => {
     let active = true;
-    store.getCurrencyHome(search, filter).then(value => {
-      if (active) { setData(value); setError(''); }
+    store.getCurrencyHome(search, orderFilter).then(value => {
+      if (active) { setData({...value,query:{version,search,filter:orderFilter}}); setError(''); }
     })
       .catch((cause: unknown) => { if (active) setError(errorMessage(cause)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [store, version, search, filter, retry]);
+  }, [store, version, search, orderFilter, retry]);
   useEffect(()=>{
     let active=true;
     store.listDrafts().then(rows=>{
@@ -72,11 +92,18 @@ export default function OrdersScreen() {
       }},
     ]);
   }
+  // Never label results from an earlier search or Store revision as ready.
+  const checking=readyOnly && (verifiedVersion!==version || data?.query.version!==version ||
+    data.query.filter!=='fulfillment' || data.query.search!==search);
   const visibleOrders = useMemo(() => {
     const orders = data?.orders ?? [];
-    return summaries && arrivalFilter !== 'all'
-      ? orders.filter(order => matchesArrival(arrivalFilter,summaries.get(order.id))) : orders;
-  },[data,summaries,arrivalFilter]);
+    if(readyOnly && (checking || !summaries || error || summaryError))return [];
+    if(!summaries || (!readyOnly && arrivalFilter==='all'))return orders;
+    return orders.filter(order=>{
+      const summary=summaries.get(order.id);
+      return (!readyOnly || summary?.ready) && matchesArrival(arrivalFilter,summary);
+    });
+  },[data,summaries,arrivalFilter,readyOnly,checking,error,summaryError]);
   const filtering = !!search || filter !== 'all' || (!!summaries && arrivalFilter !== 'all');
   function chooseArrivalFilter() {
     ActionSheetIOS.showActionSheetWithOptions({
@@ -133,9 +160,9 @@ export default function OrdersScreen() {
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
           style={h.filters} contentContainerStyle={h.filterContent}>
-          {filters.map((value) => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: filter === value }} onPress={() => setFilter(value)}
+          {filters.map((value) => (value!=='ready' || !!summaries || readyOnly) && <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: filter === value }} onPress={() => setFilter(value)}
             style={({ pressed }) => [h.filter, filter === value && { backgroundColor: color.ink }, pressed && e.pressed]}>
-            <Text style={[e.actionText, { color: filter === value ? color.surface : color.muted }]}>{t(value)}</Text>
+            <Text style={[e.actionText, { color: filter === value ? color.surface : color.muted }]}>{filterLabel(value)}</Text>
           </Pressable>)}
         </ScrollView>
         {drafts.length>0 && <Pressable accessibilityRole="button" onPress={() => setDraftsOpen(true)} style={({ pressed }) => [h.draft, pressed && e.pressed]}>
@@ -143,12 +170,13 @@ export default function OrdersScreen() {
         </Pressable>}
         {!!summaryError && <ErrorNotice message={trMessage(summaryError)} retry={()=>setRetry(v=>v+1)} />}
         {!!error && <ErrorNotice message={trMessage(error) + (data ? tr(" 以下可能為上次讀取的資料。") : '')} retry={() => setRetry((v) => v + 1)} />}
-        <View style={{ gap: 6 }}><SectionHeading title={search ? tr("搜尋結果") : filter === 'all' ? tr("最近訂單") : t(filter)}
+        <View style={{ gap: 6 }}><SectionHeading title={search ? tr("搜尋結果") : filter === 'all' ? tr("最近訂單") : filterLabel(filter)}
           right={pro.hasPro ? <Text style={h.quota}>{tr('Pro · 無限訂單')}</Text> : data ? <Text style={h.quota}>{tr`本月已建立 ${data.quota.used} / ${FREE_LIMIT} 張訂單`}</Text> : undefined} />
+          {readyOnly && <Text style={e.caption}>{tr('已付款、全部到貨，尚未寄出或面交。')}</Text>}
           {data && !data.quota.canCreate && <Text style={e.caption}>{trMessage(data.quota.clockRollback ? QUOTA_CLOCK_ERROR : QUOTA_EXHAUSTED)}</Text>}
         </View>
       </View>}
-      renderItem={({ item, index }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.buyer_identifier}，${item.order_number}，${item.batch_name?item.batch_name+"，":""}${orderMoney(item.total_cents,item.currency)}，${tr(statusText[item.order_status])}，${tr(statusText[item.payment_status])}，${tr(statusText[item.fulfillment_status])}${summaries ? "，"+progress(summaries.get(item.id)) : ""}`}
+      renderItem={({ item, index }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.buyer_identifier}，${item.order_number}，${item.batch_name?item.batch_name+"，":""}${orderMoney(item.total_cents,item.currency)}，${tr(statusText[item.order_status])}，${tr(statusText[item.payment_status])}，${tr(statusText[item.fulfillment_status])}${readyOnly?"，"+readyLabel(item.shipping_method):""}${summaries ? "，"+progress(summaries.get(item.id)) : ""}`}
         onPress={() => router.push({ pathname: '/order/[id]', params: { id: item.id } })}
         style={({ pressed }) => [h.orderRow, { opacity: pressed ? 0.6 : 1,
           borderTopLeftRadius: index === 0 ? 14 : 0, borderTopRightRadius: index === 0 ? 14 : 0,
@@ -157,11 +185,11 @@ export default function OrdersScreen() {
           <Text style={[e.numeric, { fontSize: 16, fontWeight: '600', maxWidth: '50%' }]}>{orderMoney(item.total_cents,item.currency)}</Text></View>
         <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}{item.batch_name?" · "+item.batch_name:""}</Text><OrderStates order={item} compact />
         {summaries?.has(item.id) && <Text style={[e.caption,!!summaries.get(item.id)?.out_of_stock && {color:color.error}]}>
-          {progress(summaries.get(item.id))}
+          {readyOnly && <Text style={{color:color.green}}>{readyLabel(item.shipping_method)} · </Text>}{progress(summaries.get(item.id))}
         </Text>}
       </Pressable>}
       ItemSeparatorComponent={() => <View style={{ backgroundColor: color.surface, paddingHorizontal: 14 }}><View style={e.divider} /></View>}
-      ListEmptyComponent={loading ? <View style={h.empty}><ActivityIndicator color={color.ink} /><Text style={e.caption}>{tr`正在讀取訂單…`}</Text></View> : error ? <View /> : <View style={h.empty}>
+      ListEmptyComponent={loading || (checking && !summaryError && !error) ? <View style={h.empty}><ActivityIndicator color={color.ink} /><Text style={e.caption}>{tr`正在讀取訂單…`}</Text></View> : error || (readyOnly && summaryError) ? <View /> : <View style={h.empty}>
         <View style={h.emptySymbol} accessibilityElementsHidden><Ionicons name={filtering ? 'search-outline' : 'receipt-outline'} size={30} color={color.muted} /></View>
         <Text accessibilityRole="header" style={e.sectionTitle}>{filtering ? tr("沒有符合的訂單") : tr("從第一張訂單開始")}</Text>
         {filtering ? <TextAction title={tr("清除搜尋及篩選")} icon="refresh-outline" onPress={() => { setSearch(''); setFilter('all'); setArrivalFilter('all'); }} /> :

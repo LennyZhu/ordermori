@@ -1,3 +1,4 @@
+import { verifiedReadyOrders } from './readyOrders.ts';
 import { planBatchArrival, type BatchArrivalPlan, type ProcurementLine, type ProcurementSource } from '../domain/procurement.ts';
 import { canNotifyShipment } from '../domain/shippingNotice.ts';
 import type { ShippingNotice } from '../domain/shippingNotice.ts';
@@ -1279,7 +1280,7 @@ export class OrderStore {
       return settings(this.db,shopId);
     });
   }
-  async getArrivalSummaries() {
+  async getArrivalSummaries(verifyReady=false) {
     return this.enqueue(async () => {
       const shopId = (await this.state()).active_shop_id;
       if (!(await settings(this.db,shopId)).enabled) return null;
@@ -1290,6 +1291,11 @@ export class OrderStore {
         FROM order_items i LEFT JOIN order_item_arrivals a
           ON a.item_id=i.id AND a.order_id=i.order_id AND a.shop_id=i.shop_id
         WHERE i.shop_id=? AND ${visibleOrder('i.order_id')} GROUP BY i.order_id`, [shopId]);
+      if(verifyReady){
+        const arrived=rows.filter(row=>row.total>0 && row.arrived===row.total).map(row=>row.order_id);
+        const ready=await verifiedReadyOrders(this.db,shopId,arrived);
+        for(const row of rows)row.ready=ready.has(row.order_id);
+      }
       return new Map(rows.map(row => [row.order_id,row]));
     });
   }

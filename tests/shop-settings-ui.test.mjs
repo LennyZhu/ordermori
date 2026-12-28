@@ -1178,3 +1178,54 @@ test('batch arrivals confirm the filtered count and disable writes when archived
   assert.equal(title(product(),'Mark arrived'),undefined);
   assert.equal(title(header(),'Mark Arrived'),undefined);
 });
+
+test('ready chip combines with search and arrival filters, shows pickup or shipping and resets when disabled',async t=>{
+  await translations('zh-HK');
+  const f=await fixture(),s=f.store,changes={version:0},alerts=[];
+  t.after(()=>f.db.close());
+  const screen=ui({store:s,changes,alerts,pro:{hasPro:false}});
+  const render=screen.mount(screen.load('app/(tabs)/index.tsx').default);
+  const list=()=>find(render(),node=>node.type==='FlatList').props;
+  const header=()=>list().ListHeaderComponent;
+  const chip=()=>button(header(),'可發貨／交付');
+  const search=()=>find(header(),node=>node.props.placeholder==='買家、訂單編號或運單號碼');
+  const refresh=async()=>{render();await s.getShopArrivalSettings();await settle();};
+  await refresh();
+  assert.equal(chip(),undefined);
+  await s.saveShopArrivalSettings('synthetic-shop',0,true);
+  const pickup=await order(f,{shipping:'pickup'}),ship=await order(f),pending=await order(f);
+  for(const id of [pickup,ship,pending])await s.changeStatus(id,1,'mark_paid','');
+  for(const id of [pickup,ship]){
+    await s.markPendingArrived({orderId:id,orderRevision:2,settingsRevision:1},(await s.getOrderArrivals(id)).items);
+  }
+  await s.saveOrderLogistics(ship,2,0,{tracking:'SF123',carrier:'SF',recipient:'',phone:'',address:''});
+  changes.version++;await refresh();
+  chip().props.onPress();
+  assert.equal(list().data.length,0);
+  await refresh();
+  assert.equal(chip().props.accessibilityState.selected,true);
+  assert.deepEqual(new Set(list().data.map(o=>o.id)),new Set([pickup,ship]));
+  const row=id=>list().renderItem({item:list().data.find(o=>o.id===id),index:0});
+  assert.match(content(row(pickup)),/可面交/);
+  assert.match(content(row(ship)),/可發貨/);
+  assert.ok(find(header(),n=>n.props.accessibilityLabel==='待發貨及面交 3，查看訂單'));
+  search().props.onChangeText('SF123');await refresh();
+  assert.deepEqual(list().data.map(o=>o.id),[ship]);
+  find(header(),n=>n.props.accessibilityLabel==='到貨篩選').props.onPress();
+  const [menu,select]=alerts.pop();
+  select(menu.options.indexOf('有未到貨商品'));
+  assert.equal(list().data.length,0);
+  select(menu.options.indexOf('全部到貨'));
+  assert.equal(list().data.length,1);
+  search().props.onChangeText('');await refresh();
+  await i18n.language.select('en');
+  assert.ok(button(header(),'Ready to fulfil'));
+  assert.match(content(row(pickup)),/Ready for pickup/);
+  await s.saveShopArrivalSettings('synthetic-shop',1,false);
+  changes.version++;await refresh();await refresh();
+  assert.equal(button(header(),'Ready to fulfil'),undefined);
+  assert.equal(list().data.length,3);
+  await s.saveShopArrivalSettings('synthetic-shop',2,true);
+  changes.version++;await refresh();
+  assert.equal(button(header(),'Ready to fulfil').props.accessibilityState.selected,false);
+});

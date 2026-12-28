@@ -18,6 +18,7 @@ export interface EditConfirmation {
   resets: { itemId: string; revision: number; name: string; variant?: string; quantity: number }[];
 }
 export interface ArrivalSummary {
+  ready?: boolean;
   total: number;
   arrived: number;
   out_of_stock: number;
