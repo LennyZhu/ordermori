@@ -1100,3 +1100,34 @@ test('batch picker shows only open choices and confirms historical order changes
   assert.equal((await store.orderBatch(id)).batch.id,active);
   assert.deepEqual(await store.getCurrencyOrder(id),detail);
 });
+
+test('purchase summary opens the contributing order and copies only the current filtered products',async()=>{
+  await translations('zh-HK');
+  const alerts=[],lines=[
+    {orderId:'a',number:'OM-1',buyer:'PRIVATE',name:'Tea',variant:'L',quantity:3,payment:'paid',status:'pending'},
+    {orderId:'b',number:'OM-2',buyer:'PRIVATE',name:'Tea',variant:'L',quantity:4,payment:'unpaid',status:null},
+  ];
+  const store={batchProcurement:async id=>{assert.equal(id,'batch');return {name:'Private batch',tracking:true,lines:structuredClone(lines)};}};
+  const screen=ui({store,orderId:'batch',changes:{version:1},alerts});
+  const render=screen.mount(screen.load('app/procurement.tsx').default);
+  const list=()=>find(render(),node=>node.type==='FlatList').props;
+  const header=()=>list().ListHeaderComponent;
+  const row=()=>list().renderItem({item:list().data[0]});
+  render();await settle();
+  assert.match(content(header()),/2 張訂單 · 1 款 · 共 7 件/);
+  find(header(),node=>node.props.label==='只看已付款').props.toggle();
+  assert.equal(list().data[0].quantity,3);
+  find(row(),node=>node.props.accessibilityRole==='button').props.onPress();
+  button(row(),'OM-1').props.onPress();
+  assert.equal(screen.paths[0].params.id,'a');
+  await title(header(),'複製清單').props.onPress();
+  assert.deepEqual(screen.opened,['Tea 【L】 × 3']);
+  lines[0].quantity=5;
+  await title(header(),'複製清單').props.onPress();
+  assert.equal(screen.opened.length,1);
+  assert.match(alerts.at(-1)[1],/資料已變更/);
+  await i18n.language.select('en');
+  render();await settle();
+  assert.ok(title(header(),'Copy list'));
+  assert.match(content(header()),/Units: 5/);
+});

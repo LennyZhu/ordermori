@@ -160,13 +160,15 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
             </Pressable>
           </View>)}
         </View>
+        {!editing && batch && <ActionButton title={tr('採購匯總')} icon="list-outline" disabled={busy}
+          onPress={()=>{close();router.push({pathname:'/procurement',params:{id:batch.id}});}}/>}
         {editing && field && <BatchCalendar key={field} field={field} value={dates[field]} today={today}
           select={day=>{setDates({...dates,[field]:day});setField(undefined);setError('');}}/>}
         {editing && <Text style={invalid?e.error:e.caption}>{invalid?tr('預計到貨日期不能早於截單日期。'):tr('日期選填。截單當日仍可接單，以香港時間為準。')}</Text>}
         {!!error && <ErrorNotice message={trMessage(error)}/>}
         {editing?<ActionButton title={tr('儲存批次')} busy={busy} disabled={!name.trim()||invalid} onPress={()=>void commit()}/>:
           batch?.archived?<ActionButton title={tr('恢復批次')} busy={busy} onPress={()=>confirm('restore',tr('恢復批次'))}/>:<>
-            <ActionButton title={tr('編輯批次')} icon="create-outline" disabled={busy} onPress={()=>setEditing(true)}/>
+            <ActionButton title={tr('編輯批次')} secondary icon="create-outline" disabled={busy} onPress={()=>setEditing(true)}/>
             {expired?<Text style={e.caption}>{tr('截單日期已過，請先更改或清除日期。')}</Text>:
               <ActionButton title={toggleLabel} secondary disabled={busy} onPress={()=>confirm(batch?.closed?'reopen':'close',toggleLabel)}/>}
             <TextAction title={tr('封存批次')} icon="archive-outline" disabled={busy} onPress={()=>confirm('archive',tr('封存批次'))}/>

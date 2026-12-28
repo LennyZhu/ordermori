@@ -12,6 +12,7 @@ export default function RootLayout() {
   return <SafeAreaProvider><LanguageProvider><StatusBar style="dark" /><AppProvider>
     <Stack screenOptions={{ header: (props) => <TaskHeader {...props} />, contentStyle: { backgroundColor: color.bg } }}>
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="procurement" options={{ title: tr('採購匯總') }} />
       <Stack.Screen name="settings/index" options={{ title: tr('設定') }} />
       <Stack.Screen name="customers/prepayments" options={{ title: tr('預付款及交易紀錄') }} />
       <Stack.Screen name="customers/[id]" options={{ title: tr('客戶詳情') }} />

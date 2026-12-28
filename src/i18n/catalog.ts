@@ -1,5 +1,16 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {"id":"procurement","zh":"採購匯總","en":"Purchase summary"},
+  {"id":"procurementPaid","zh":"只看已付款","en":"Paid only"},
+  {"id":"procurementPending","zh":"只看未到貨","en":"Pending arrivals only"},
+  {"id":"procurementScope","zh":"統計待履約訂單的訂購數量，包含已到貨及斷貨商品。","en":"Ordered quantities for unfulfilled orders, including arrived and out-of-stock items."},
+  {"id":"procurementScopeOff","zh":"統計待履約訂單的訂購數量。","en":"Ordered quantities for unfulfilled orders."},
+  {"id":"procurementScopePending","zh":"只計待履約訂單中標記為未到貨的商品，不含未追蹤商品。","en":"Only items marked pending in unfulfilled orders. Untracked items are excluded."},
+  {"id":"procurementTotals","zh":"%{v0} 張訂單 · %{v1} 款 · 共 %{v2} 件","en":"Orders: %{v0} · Products: %{v1} · Units: %{v2}"},
+  {"id":"procurementCopy","zh":"複製清單","en":"Copy list"},
+  {"id":"procurementCopied","zh":"已複製商品、規格及數量。","en":"Products, variants and quantities copied."},
+  {"id":"procurementEmpty","zh":"此批次暫無待履約的商品。","en":"No items awaiting fulfillment in this batch."},
+  {"id":"procurementNoMatch","zh":"找不到符合條件的商品。","en":"No items match these filters."},
   {"id": "batchLinksImpact", "zh": "將取代或移除 %{v0} 筆訂單批次關聯。", "en": "Order batch links to replace or remove: %{v0}."},
   {"id": "batchPick", "zh": "選擇批次", "en": "Choose batch"},
   {"id": "batchNone", "zh": "不加入批次", "en": "No batch"},

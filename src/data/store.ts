@@ -1,3 +1,4 @@
+import type { ProcurementLine, ProcurementSource } from '../domain/procurement.ts';
 import { canNotifyShipment } from '../domain/shippingNotice.ts';
 import type { ShippingNotice } from '../domain/shippingNotice.ts';
 import { BATCH_MIGRATION, ORDER_BATCH_MIGRATION, batchStatus, unavailableBatch, batchRef, type BatchRef, batchConflict, validateBatch, type Batch, type BatchAction, type BatchInput } from './batches.ts';
@@ -372,6 +373,26 @@ export class OrderStore {
   private async openBatch(shop:string,ref:BatchRef,now:string) {
     const row=await this.db.first<Batch>('SELECT * FROM purchase_batches WHERE shop_id=? AND id=?',[shop,ref.id]);
     if(!row || row.revision!==ref.revision || batchStatus(row,hongKongDay(new Date(now)))!=='open') unavailableBatch();
+  }
+  async batchProcurement(id:string):Promise<ProcurementSource> {
+    return this.enqueue(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const batch=await this.db.first<{name:string}>('SELECT name FROM purchase_batches WHERE shop_id=? AND id=?',[shop,id]);
+      if(!batch)batchConflict();
+      const tracking=(await settings(this.db,shop)).enabled;
+      const lines=await this.db.all<ProcurementLine>(`SELECT orders.id AS orderId,orders.order_number AS number,
+        orders.buyer_identifier AS buyer,orders.payment_status AS payment,
+        i.name_snapshot AS name,i.variant_snapshot AS variant,i.quantity,a.status
+        FROM order_batches b
+        JOIN orders ON orders.id=b.order_id AND orders.shop_id=b.shop_id
+        JOIN order_items i ON i.order_id=orders.id AND i.shop_id=orders.shop_id
+        LEFT JOIN order_item_arrivals a ON a.item_id=i.id AND a.order_id=i.order_id AND a.shop_id=i.shop_id
+        WHERE b.shop_id=? AND b.batch_id=? AND ${visibleOrder('orders.id')}
+          AND orders.order_status='active' AND orders.fulfillment_status='pending'
+          AND orders.payment_status IN ('paid','unpaid')
+        ORDER BY i.name_snapshot,i.variant_snapshot,orders.order_number,i.position`,[shop,id]);
+      return {name:batch.name,tracking,lines};
+    });
   }
   async batchOrders(id:string) {
     return this.enqueue(async()=>{
