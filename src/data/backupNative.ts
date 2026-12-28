@@ -27,6 +27,7 @@ const schemaLog = (stage: 'export-snapshot' | 'archive-inspect', report: SchemaD
 
 function businessCounts(data:BackupData) {
   return Object.freeze({
+    batches:data.purchase_batches.length,
     customers:data.customers.length,
     entries:data.prepayment_entries.length+data.order_credit_events.length,
     applications:data.order_credit_events.filter(e=>e.kind==='apply').length,

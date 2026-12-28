@@ -1,5 +1,6 @@
 import { canNotifyShipment } from '../domain/shippingNotice.ts';
 import type { ShippingNotice } from '../domain/shippingNotice.ts';
+import { BATCH_MIGRATION, batchConflict, validateBatch, type Batch, type BatchAction, type BatchInput } from './batches.ts';
 import { hongKongDay } from '../domain/businessDates.ts';
 import { LOGISTICS_MIGRATION, emptyLogistics, validLogistics, hasLogistics } from './logistics.ts';
 import type { LogisticsFields } from './logistics.ts';
@@ -204,7 +205,12 @@ export class OrderStore {
         }
         if(activeVersion===LOGISTICS_MIGRATION.version) {
           await this.db.exec(VARIANT_MIGRATION.sql);
+          activeVersion=VARIANT_MIGRATION.version;
           await this.db.exec(`PRAGMA user_version=${VARIANT_MIGRATION.version}`);
+        }
+        if(activeVersion===VARIANT_MIGRATION.version) {
+          await this.db.exec(BATCH_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${BATCH_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -357,6 +363,56 @@ export class OrderStore {
       if (!result.changes) throw new DomainError('conflict','商品已更新或移除，請重新開啟後再操作。');
     });
     this.emit();
+  }
+  async listBatches() {
+    return this.enqueue(async()=>{
+      const shopId=(await this.state()).active_shop_id;
+      const rows=await this.db.all<Batch>('SELECT * FROM purchase_batches WHERE shop_id=? ORDER BY updated_at DESC,id',[shopId]);
+      return {shopId,rows};
+    });
+  }
+  private async ownedBatch(id:string,shopId:string,revision:number) {
+    const row=await this.db.first<Batch>('SELECT * FROM purchase_batches WHERE id=? AND shop_id=?',[id,shopId]);
+    if(!row || row.revision!==revision || revision>=Number.MAX_SAFE_INTEGER) batchConflict();
+    return row;
+  }
+  async saveBatch(shopId:string,input:BatchInput,existing?:Pick<Batch,'id'|'revision'>) {
+    const data={...input,name:typeof input.name==='string'?input.name.trim():''};
+    validateBatch(data);
+    const target=existing && {...existing};
+    return this.manage(async()=>{
+      if(shopId!==(await this.state()).active_shop_id)batchConflict();
+      const id=target?target.id:this.newId(),now=this.now();
+      if(target){
+        const old=await this.ownedBatch(id,shopId,target.revision);
+        if(old.archived)batchConflict();
+        const result=await this.db.run(`UPDATE purchase_batches SET name=?,cutoff=?,expected_arrival=?,updated_at=?,revision=revision+1
+          WHERE id=? AND shop_id=? AND revision=?`,[data.name,data.cutoff,data.expected_arrival,now,id,shopId,target.revision]);
+        if(result.changes!==1)batchConflict();
+      } else {
+        await this.db.run(`INSERT INTO purchase_batches(id,shop_id,name,cutoff,expected_arrival,created_at,updated_at)
+          VALUES(?,?,?,?,?,?,?)`,[id,shopId,data.name,data.cutoff,data.expected_arrival,now,now]);
+      }
+      return id;
+    });
+  }
+  async changeBatch(id:string,revision:number,action:BatchAction) {
+    return this.manage(async()=>{
+      const shopId=(await this.state()).active_shop_id;
+      const row=await this.ownedBatch(id,shopId,revision),now=this.now();
+      let {closed,archived}=row;
+      if(action==='archive' && !archived)archived=1;
+      else if(action==='restore' && archived)archived=0;
+      else if(!archived && (action==='close'||action==='reopen')){
+        if(row.cutoff && row.cutoff<hongKongDay(new Date(now)))
+          throw new DomainError('validation','截單日期已過，請先更改或清除日期。');
+        if((action==='close')===!!closed)batchConflict();
+        closed=action==='close'?1:0;
+      } else batchConflict();
+      const result=await this.db.run(`UPDATE purchase_batches SET closed=?,archived=?,updated_at=?,revision=revision+1
+        WHERE shop_id=? AND id=? AND revision=?`,[closed,archived,now,shopId,id,revision]);
+      if(result.changes!==1)batchConflict();
+    });
   }
   async getShop() {
     return this.enqueue(async () => {

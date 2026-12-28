@@ -336,8 +336,8 @@ test('[B1A production] numeric staged orders cannot pass Store writes; v14 curre
       assert.deepEqual(await f.store.getOrder(id), before);
     }
     assert.deepEqual(f.db.prepare('SELECT DISTINCT currency FROM orders').all().map(row => row.currency), ['HKD']);
-    assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 24);
-    assert.equal(SCHEMA_VERSION, 24); assert.equal(MIGRATIONS.at(-1).version, 24);
+    assert.equal(f.db.prepare('PRAGMA user_version').get().user_version, 25);
+    assert.equal(SCHEMA_VERSION, 25); assert.equal(MIGRATIONS.at(-1).version, 25);
     assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { f.db.close(); }
 });
@@ -355,14 +355,14 @@ test('[B3 production] backup business validation rejects unsupported currency an
   try {
     await order(f);
     const data = await readBackupData(f.adapter);
-    assert.equal(validateData(data).schemaVersion, 24);
+    assert.equal(validateData(data).schemaVersion, 25);
     for (const currency of ['USD', 'JPY', 'KRW']) {
       const forged = structuredClone(data); forged.orders[0].currency = currency;
       await assert.rejects(validateDataAsync(forged), { code: 'backup' });
     }
     assert.equal(await checkSchema(f.adapter, async () => {
       const db = new DatabaseSync(':memory:'); return { db: port(db), close: async () => db.close() };
-    }), 24);
+    }), 25);
   } finally { f.db.close(); }
 });
 test('[B1A production] permanent financial lock, full refund and notice source survive staged calculations', async () => {

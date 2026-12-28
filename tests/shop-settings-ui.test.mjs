@@ -200,7 +200,8 @@ test('[B2C page adapters] settings group order, language updates, unchanged chil
     const root = screen.mount(screen.load('app/_layout.tsx').default)();
     assert.equal(find(root, node => node.props.name === 'settings/index').props.options.title, locale === 'en' ? 'Settings' : '設定');
     const tabs = screen.mount(screen.load('app/(tabs)/_layout.tsx').default)();
-    assert.deepEqual(elements(tabs).filter(node => node.type === 'TabScreen').map(node => node.props.name), ['index', 'customers', 'business', 'shop']);
+    assert.equal(find(tabs,node=>node.props.name==='shop').props.options.title,locale==='en'?'Shop':'店舖');
+    assert.deepEqual(elements(tabs).filter(node => node.type === 'TabScreen').map(node => node.props.name), ['index', 'batches', 'customers', 'business', 'shop']);
   }
 });
 
@@ -1045,4 +1046,34 @@ test('backup page keeps privacy visible and folds technical details in both lang
     assert.match(alerts.pop()[1],zh?/付款連結/:/payment links/);
   }
   await translations('zh-HK');
+});
+
+test('batch controls stay hidden until first batch and remain accessible after filtering',async()=>{
+  await translations('zh-HK');
+  const changes={version:0};
+  let rows=[];
+  const screen=ui({store:{listBatches:async()=>({shopId:'shop',rows})},changes});
+  const render=screen.mount(screen.load('app/(tabs)/batches.tsx').default);
+  const list=()=>find(render(),node=>node.type==='FlatList').props;
+  const header=()=>list().ListHeaderComponent;
+  const search=()=>find(header(),node=>node.props.placeholder==='搜尋批次名稱');
+  list();
+  await settle();
+  assert.ok(title(header(),'新增批次'));
+  assert.match(content(list().ListEmptyComponent),/建立第一個批次/);
+  assert.equal(search(),undefined);
+  assert.equal(button(header(),'全部'),undefined);
+  rows=[{id:'1',name:'A',archived:0},{id:'2',name:'B',archived:1}];
+  changes.version++;
+  list();
+  await settle();
+  assert.equal(button(header(),'全部').props.accessibilityState.selected,true);
+  assert.deepEqual(Array.from(list().data,row=>row.id),['1']);
+  search().props.onChangeText('B');
+  assert.equal(list().data.length,0);
+  assert.match(content(list().ListEmptyComponent),/找不到符合的批次/);
+  button(header(),'已封存').props.onPress();
+  assert.deepEqual(Array.from(list().data,row=>row.id),['2']);
+  await i18n.language.select('en');
+  assert.ok(button(header(),'Archived').props.accessibilityState.selected);
 });

@@ -16,6 +16,7 @@ function impactMessage({impact}: BackupPreview) {
   if (!impact?.total) return '';
   const {arrivals,notes,settings} = impact;
   return [
+    ...(impact.batches ? [tr`將取代或移除 ${impact.batches} 個批次。`] : []),
     ...(impact.logistics ? [tr`將更改或移除 ${impact.logistics} 張訂單的物流資料，可能恢復已清空的內容。`] : []),
     ...(impact.drafts ? [tr`將取代或移除 ${impact.drafts} 份草稿。`] : []),
     ...(impact.costs ? [tr`將取代或移除 ${impact.costs} 張訂單的成本資料。`] : []),
@@ -117,6 +118,7 @@ function Summary({preview}:{preview:BackupPreview}) {
       <AmountRow label={tr('客戶檔案')} value={String(preview.business.customers)}/>
       <AmountRow label={tr('預付款交易（含抵扣及返還）')} value={String(preview.business.entries)}/>
       <AmountRow label={tr('曾抵扣預付款的訂單')} value={String(preview.business.applications)}/>
+      <AmountRow label={tr('批次')} value={String(preview.business.batches)}/>
       <AmountRow label={tr('物流資料')} value={String(preview.business.logistics)}/>
       <AmountRow label={tr('成本紀錄（訂單）')} value={String(preview.business.costs)}/>
     </>}

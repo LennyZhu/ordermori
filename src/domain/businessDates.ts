@@ -19,7 +19,7 @@ export function businessRange(preset:BusinessPreset,today:string):BusinessRange 
   if(preset==='previous') return {start:monthDay(month,1,-1),end:monthDay(month,0)};
   return {start:preset==='today'?today:month+'-01',end:today};
 }
-function validDay(value:string) {
+export function validDay(value:string) {
   return typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && validQuotaPeriod(value.slice(0,7))
     && monthDay(value.slice(0,7),Number(value.slice(8)))===value;
 }
