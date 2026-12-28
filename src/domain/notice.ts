@@ -210,7 +210,12 @@ export function noticeDate(iso: string): string {
   const date = new Date(Date.parse(iso) + 8 * 3600000);
   return `${date.getUTCFullYear()}/${String(date.getUTCMonth() + 1).padStart(2, '0')}/${String(date.getUTCDate()).padStart(2, '0')} ${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')} HKT`;
 }
-export function noticeTextBlocks(d: NoticeDocument): Record<string, string> {
+// A confirmation can use the paper renderer but never the payment-file pipeline.
+export type OrderConfirmation = Omit<NoticeDocumentV1,'version'|'payment'|'qr'|'customerNote'> &
+  CurrencyPrecision & {version:3; payment:null; qr:null; paid:boolean};
+export type PaperDocument = NoticeDocument | OrderConfirmation;
+
+export function noticeTextBlocks(d: PaperDocument): Record<string, string> {
   const c = noticeCopy[d.locale];
   const money = (minor: number) => d.version === 3 ? formatMoney(moneyFromMinor(d.currency, minor)) : noticeMoney(minor);
   const blocks: Record<string, string> = {
@@ -220,7 +225,7 @@ export function noticeTextBlocks(d: NoticeDocument): Record<string, string> {
     itemLabel: c.itemLabel, quantityLabel: c.quantityLabel, unitLabel: c.unitLabel, lineLabel: c.lineLabel,
     subtotalLabel: c.subtotalLabel, subtotal: money(d.subtotalCents),
     totalLabel: d.version === 3 ? `${c.totalLabel} · ${d.currency}` : c.totalLabel, total: money(d.totalCents),
-    paymentTitle: d.payment.kind === 'payment_link' ? c.linkTitle : ({ fps: c.fpsTitle, payme: c.paymeTitle, bank: c.bankTitle, alipayhk: c.alipayhkTitle, wechat_pay_hk: c.wechatPayHkTitle })[d.payment.kind],
+    paymentTitle: !d.payment ? '' : d.payment.kind === 'payment_link' ? c.linkTitle : ({ fps: c.fpsTitle, payme: c.paymeTitle, bank: c.bankTitle, alipayhk: c.alipayhkTitle, wechat_pay_hk: c.wechatPayHkTitle })[d.payment.kind],
     reminder: c.reminder,
     legal: c.legal, brand: d.branding,
   };
@@ -240,6 +245,25 @@ export function noticeTextBlocks(d: NoticeDocument): Record<string, string> {
   for (const [n, item] of d.items.entries()) {
     blocks[`item-${n}-serial`] = String(n + 1).padStart(2, '0'); blocks[`item-${n}-name`] = item.name;
     blocks[`item-${n}-quantity`] = String(item.quantity); blocks[`item-${n}-unit`] = money(item.unitCents); blocks[`item-${n}-line`] = money(item.lineCents);
+  }
+  if (d.payment===null) {
+    delete blocks.paymentTitle;
+    const en=d.locale==='en';
+    const title=en?'Order Summary':'訂單通知';
+    blocks.shop=d.shopName.trim() || title;
+    blocks.title=(d.shopName.trim()?title+' · ':'')+(d.paid?(en?'Paid':'已付款'):(en?'Unpaid':'未付款'));
+    blocks.reminder=en?'Please check the items, variants and amounts.':'請核對商品、規格及金額。';
+    blocks.legal=en?'For order review only. This is not a payment request or receipt.':'只供核對訂單，並非付款通知或收據。';
+    if (!d.prepaidCents) blocks.totalLabel=(en?'Order total':'訂單總額')+' · '+d.currency;
+    else if (d.paid) {
+      if(d.prepaidCents<d.totalCents){
+        blocks.receivedLabel=en?'Other payment received':'其他已收款項';
+        blocks.received=money(d.totalCents-d.prepaidCents);
+      }
+      blocks.totalLabel=(en?'Remaining due':'尚需支付')+' · '+d.currency;
+      blocks.total=money(0);
+    }
+    return blocks;
   }
   if (d.customerNote) { blocks.noteLabel = c.noteLabel; blocks.note = d.customerNote; }
   if (d.payment.kind === 'payment_link') {

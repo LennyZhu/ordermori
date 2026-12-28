@@ -48,10 +48,10 @@ function actionDescription(action: DetailAction, order: CurrencyOrder) {
 }
 
 export default function OrderDetailScreen() {
-  useLanguage();
+  const {locale}=useLanguage();
   const { id } = useLocalSearchParams<{ id: string }>(); const router = useRouter();
   const { store, version } = useApp();
-  const { fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   const [data, setData] = useState<CurrencyOrderDetail | null>(null);
   const management = useArrivalControls(id,data?.order,data?.financialState === 'inconsistent');
   const [error, setError] = useState(''); const [retry, setRetry] = useState(0);
@@ -91,6 +91,11 @@ export default function OrderDetailScreen() {
   const canEdit = editable(order, data.financialState);
   const inconsistent = data.financialState === 'inconsistent';
   const actions = inconsistent ? [] : availableActions(order);
+  const confirmation = !inconsistent && management.evidenceValid && !error && order.order_status==='active' &&
+    order.payment_status!=='refunded' && (order.payment_status==='paid' || order.fulfillment_status==='pending') ?
+    <ActionButton title={tr('訂單通知')} icon="document-text-outline" secondary disabled={busy}
+      onPress={()=>router.push({pathname:'/order/confirmation/[id]',params:{id,revision:String(order.revision)}})}/> : null;
+  const stackDocuments=locale==='en' || width/fontScale<350;
   const primaryAction = actions.find((action) => action === 'mark_paid' || action === 'fulfill');
   const openAction = (action: DetailAction) => { setReason(''); setOperationError(''); setPending({ action, order }); };
   return <SafeAreaView edges={['left', 'right', 'bottom']} style={s.page}>
@@ -161,10 +166,16 @@ export default function OrderDetailScreen() {
           {!!order.note && <><View style={e.divider} /><Text style={e.fieldLabel}>{tr`訂單備註`}</Text><Text style={e.body}>{order.note}</Text></>}
         </View>
       </View>
-      {order.prepaid_minor===order.total_cents ? (order.payment_status==='paid'?<Text style={e.body}>{tr('預付款全額結清')}</Text>:null) : <>
+      {order.prepaid_minor===order.total_cents ? <>{order.payment_status==='paid' && <Text style={e.body}>{tr('預付款全額結清')}</Text>}{confirmation}</> : <>
       <OrderPaymentSection currency={order.currency} value={data.payment} readOnly />
-      {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={canEdit} createNotice /> :
-        <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="document-text-outline" secondary onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
+      {data.payment?.kind === 'payment_link' ? <PaymentRequestActions id={id} sourceRevision={String(order.revision)} canEdit={canEdit} createNotice confirmation={confirmation} /> :
+        <View style={{flexDirection:stackDocuments?'column':'row',gap:10}}>
+          {confirmation && <View style={{flex:stackDocuments?undefined:1}}>{confirmation}</View>}
+          <View style={{flex:stackDocuments?undefined:1}}>
+            <ActionButton title={trMessage(noticeStateReason(order, data.financialState) ? '歷史付款通知' : '付款通知')} icon="card-outline" secondary
+              onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />
+          </View>
+        </View>}
       </>}
       <OrderLogistics key={`shipping:${id}`} order={order} valid={!inconsistent && management.evidenceValid && !error} />
       <OrderCosts items={data.items} key={`costs:${id}`} order={order} valid={!inconsistent && management.evidenceValid && !error}/>

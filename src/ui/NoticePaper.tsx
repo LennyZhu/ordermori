@@ -3,7 +3,7 @@ import { Image, Platform, StyleSheet, Text, View } from 'react-native';
 import type { LayoutChangeEvent, TextStyle } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { noticeTextBlocks } from '../domain/notice';
-import type { NoticeDocument } from '../domain/notice';
+import type { PaperDocument } from '../domain/notice';
 import { paymentAssetUri } from '../data/paymentFiles';
 
 export interface PaperObservation {
@@ -12,7 +12,7 @@ export interface PaperObservation {
   imageLoaded: () => void; imageFailed: () => void;
   decorationReady: () => void;
 }
-export const NoticePaper = memo(function NoticePaper({ document: d, width, observe }: { document: NoticeDocument; width: number; observe: PaperObservation }) {
+export const NoticePaper = memo(function NoticePaper({ document: d, width, observe }: { document: PaperDocument; width: number; observe: PaperObservation }) {
   const english = d.locale === 'en';
   const r = width / 360; const soft = d.template === 'soft'; const b = noticeTextBlocks(d);
   const ink = soft ? '#49362B' : '#20201F', muted = soft ? '#806F60' : '#686762', line = soft ? '#E5D9CA' : '#DDDBD6';
@@ -27,7 +27,7 @@ export const NoticePaper = memo(function NoticePaper({ document: d, width, obser
   const wideAmounts = d.version === 3 && d.items.some((_, n) => b[`item-${n}-line`].length > 13 || b[`item-${n}-unit`].length > 13);
   const unit = { width: gap(wideAmounts ? 104 : 66), textAlign: 'right' as const, fontVariant: ['tabular-nums'] as const };
   const amount = { width: gap(wideAmounts ? 112 : 76), textAlign: 'right' as const, fontVariant: ['tabular-nums'] as const };
-  const link = d.payment.kind === 'payment_link';
+  const link = d.payment?.kind === 'payment_link';
   const hasText = !!(b.paymentValue || b.bank || b.payee); const squareQr = d.qr && d.qr.width / d.qr.height >= 0.8 && d.qr.width / d.qr.height <= 1.25;
   const qrWidth = d.qr ? Math.min(gap(squareQr ? 145 : 280), gap(330) * d.qr.width / d.qr.height) : 0;
   const moneyRow = (label: string, value: string) => <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: gap(12) }}>
@@ -73,12 +73,12 @@ export const NoticePaper = memo(function NoticePaper({ document: d, width, obser
         <Copy id={`item-${n}-quantity`} size={11.5} style={[quantity, { lineHeight: gap(19) }]} /><Copy id={`item-${n}-unit`} size={wideAmounts ? 9 : 10.5} style={[unit, { lineHeight: gap(19) }]} /><Copy id={`item-${n}-line`} size={wideAmounts ? 9 : 11} style={[amount, { lineHeight: gap(19) }]} />
       </View><View style={rule} />
     </View>)}
-    <View style={{ gap: gap(4), paddingVertical: gap(11) }}>{moneyRow('subtotalLabel', 'subtotal')}{b.discount && moneyRow('discountLabel', 'discount')}{b.delivery && moneyRow('deliveryLabel', 'delivery')}{b.credit && moneyRow('grossLabel','gross')}{b.credit && moneyRow('creditLabel','credit')}</View>
+    <View style={{ gap: gap(4), paddingVertical: gap(11) }}>{moneyRow('subtotalLabel', 'subtotal')}{b.discount && moneyRow('discountLabel', 'discount')}{b.delivery && moneyRow('deliveryLabel', 'delivery')}{b.credit && moneyRow('grossLabel','gross')}{b.credit && moneyRow('creditLabel','credit')}{b.received && moneyRow('receivedLabel','received')}</View>
     <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', flexWrap: 'wrap', gap: gap(8), paddingVertical: gap(11), paddingHorizontal: soft ? gap(11) : 0, backgroundColor: soft ? '#EFE3D4' : paper, borderRadius: soft ? gap(8) : 0 }}>
       <Copy id="totalLabel" size={14} style={{ fontWeight: '600' }} /><Copy id="total" size={d.version === 3 && b.total.length > 16 ? 20 : 28} style={{ fontWeight: soft ? '500' : '600', fontVariant: ['tabular-nums'], textAlign: 'right', ...(d.version === 3 ? { maxWidth: '100%' } : {}) }} />
     </View>
     <View style={[rule, { marginTop: gap(8), marginBottom: gap(16) }]} />
-    <View style={{ gap: gap(8) }}>
+    {d.payment && <View style={{ gap: gap(8) }}>
       <View style={{ flexDirection: squareQr ? 'row' : 'column', alignItems: squareQr ? 'center' : 'stretch', gap: gap(14) }}>
         <View style={{ flex: squareQr ? 1 : undefined, minWidth: 0, gap: gap(7) }}>
           <Copy id="paymentTitle" size={13.5} style={{ fontWeight: '600' }} />
@@ -101,7 +101,7 @@ export const NoticePaper = memo(function NoticePaper({ document: d, width, obser
       {!!b.qrReminder && <Copy id="qrReminder" size={10} style={{ color: muted }} />}
       {link && <><Copy id="linkInstruction" size={11} /><Copy id="linkCheck" size={10} style={{ color: muted }} /></>}
       {!!b.bankCheck && <Copy id="bankCheck" size={10} style={{ color: muted }} />}
-    </View>
+    </View>}
     {!!b.note && <View style={{ marginTop: gap(18), gap: gap(5) }}><Copy id="noteLabel" size={11} style={{ fontWeight: '600' }} /><Copy id="note" /></View>}
     <View collapsable={false} onLayout={observe.footer} style={{ marginTop: gap(15), paddingTop: gap(11), borderTopWidth: gap(0.55), borderTopColor: line, gap: gap(5) }}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: gap(10) }}>

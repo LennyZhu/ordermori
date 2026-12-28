@@ -758,3 +758,26 @@ test('[static route audit] blocked branch owns the reason and uses only the curr
   assert.match(blocked, /NoticeFilesModal store=\{store\} files=\{historyFiles\}/);
   assert.match(source, /derived.document && nativeReady \? <NoticeWorkspace/);
 });
+
+for(const pro of [false,true]) test('[160 A1B] confirmation paper excludes payment data and leaves notice history unchanged, Pro='+pro,async()=>{
+  const f=await setup({pro});
+  try {
+    const original=await f.store.getPaymentRequest(f.id);
+    const before=noticeSourceKey(original);
+    for(const template of ['soft','editorial']) for(const locale of ['zh-HK','en']){
+      const options={template,locale,removeBranding:pro};
+      const doc=await f.store.getOrderConfirmation(f.id,1,options);
+      const blocks=noticeTextBlocks(doc),paper=renderPaper(doc);
+      assert.equal(doc.payment,null);
+      assert.equal(doc.qr,null);
+      assert.equal(blocks.paymentTitle,undefined);
+      assert.equal(paper.includes('Made with OrderMori'),!pro);
+      assert.ok(paper.includes(locale==='en'?'Order Summary':'訂單通知'));
+      assert.ok(paper.includes('Synthetic item'));
+      assert.doesNotMatch(JSON.stringify(doc)+paper,/Synthetic checkout|PRIVATE NOTE|Synthetic Payee|synthetic-token|example.invalid|sig=/);
+      if(!pro)await assert.rejects(f.store.getOrderConfirmation(f.id,1,{...options,removeBranding:true}),{code:'pro_required'});
+    }
+    assert.equal(noticeSourceKey(await f.store.getPaymentRequest(f.id)),before);
+    assert.deepEqual(await f.store.listNoticeFiles(f.id),[]);
+  }finally{f.close();}
+});

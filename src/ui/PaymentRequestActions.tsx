@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,7 +18,7 @@ import { color, tokens } from './theme';
 import { stackPaymentCopyButtons } from './paymentRequestLayout';
 import { noticePreviewLoadProblem } from './noticePreviewProblem';
 
-export function PaymentRequestActions({ id, sourceRevision, createNotice = false, canEdit = false }: { id: string; sourceRevision: string; createNotice?: boolean; canEdit?: boolean }) {
+export function PaymentRequestActions({ id, sourceRevision, createNotice = false, canEdit = false, confirmation }: { confirmation?: ReactNode; id: string; sourceRevision: string; createNotice?: boolean; canEdit?: boolean }) {
   const { locale } = useLanguage();
   const { width, fontScale } = useWindowDimensions(); const insets = useSafeAreaInsets();
   const stacked = stackPaymentCopyButtons(locale, width - insets.left - insets.right - tokens.page * 2, fontScale);
@@ -57,9 +58,15 @@ export function PaymentRequestActions({ id, sourceRevision, createNotice = false
     finally { lock.current = false; if (alive.current) setBusy(null); }
   }
   const checking = result?.key !== key, eligible = !checking && result?.eligible;
+  const paymentButton=createNotice && <ActionButton title={tr('付款通知')} icon="card-outline" secondary={!!confirmation}
+    disabled={!!busy} onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />;
   return <View style={{ gap: 8 }}>
+    {!eligible && confirmation}
     {checking ? <Text style={e.caption}>{tr('正在核對付款請求資格…')}</Text> : eligible ? <>
-      {createNotice && <ActionButton title={tr('製作付款通知')} icon="document-text-outline" disabled={!!busy} onPress={() => router.push({ pathname: '/order/notice/[id]', params: { id } })} />}
+      {confirmation ? <View style={{flexDirection:stacked?'column':'row',gap:10}}>
+        <View style={{flex:stacked?undefined:1}}>{confirmation}</View>
+        <View style={{flex:stacked?undefined:1}}>{paymentButton}</View>
+      </View> : paymentButton}
       <View style={{ flexDirection: stacked || !createNotice ? 'column' : 'row', gap: 10, alignItems: 'stretch' }}>
         <View style={{ flex: stacked || !createNotice ? undefined : 1, minWidth: 0 }}><ActionButton title={tr('複製付款訊息')} icon="copy-outline" secondary busy={busy === 'message'} disabled={!!busy} onPress={() => { void copy('message'); }} /></View>
         {createNotice && <View style={{ flex: stacked ? undefined : 1, minWidth: 0 }}><ActionButton title={tr('複製付款連結')} icon="link-outline" secondary busy={busy === 'link'} disabled={!!busy} onPress={() => { void copy('link'); }} /></View>}

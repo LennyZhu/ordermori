@@ -18,6 +18,8 @@ import { currencyOrderToInput, currencyOrderInput, assertHkdRecord, assertLegacy
 import type { CurrencyOrderInput, CurrencyDraftEnvelope, CurrencyDraft, CurrencyOrderDetail, CurrencyHomeData } from '../domain/currencyOrder.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
 import { moneyFromMinor } from '../domain/staged/money.ts';
+import { buildConfirmation } from '../domain/confirmation.ts';
+import type { ConfirmationOptions } from '../domain/confirmation.ts';
 import { isNoticeLocale } from '../domain/noticeCopy.ts';
 import { itemLabel } from '../domain/variant.ts';
 import { VARIANT_MIGRATION, MIGRATIONS, MULTI_DRAFT_MIGRATION, SCHEMA_VERSION } from './migrations.ts';
@@ -1219,6 +1221,20 @@ export class OrderStore {
     return this.enqueue(async()=>this.logistics(await this.ownedOrder(id)));
   }
   // Preview and export use the same live eligibility and revision checks.
+  async getOrderConfirmation(id:string,revision:number,options:ConfirmationOptions) {
+    const selected={...options};
+    return this.enqueue(async()=>{
+      const grant=await this.entitlements.refresh();
+      return this.atomic(async()=>{
+        const order=await this.managementOrder(id,revision);
+        const items=await this.db.all<OrderItem>('SELECT * FROM order_items WHERE order_id=? AND shop_id=? ORDER BY position',[id,order.shop_id]);
+        const result=buildConfirmation(order,items,await this.orderFinancialState(order),selected,grant.unlimited);
+        this.entitlements.assertCurrent(grant);
+        return result;
+      });
+    });
+  }
+  // Recheck eligibility and logistics before sharing shipment details.
   async getShippingNotice(id:string,orderRevision:number,logisticsRevision:number):Promise<ShippingNotice> {
     return this.enqueue(()=>this.atomic(async()=>{
       const order=await this.managementOrder(id,orderRevision);

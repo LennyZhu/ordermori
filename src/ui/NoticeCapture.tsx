@@ -5,7 +5,7 @@ import { AppState, Dimensions, PixelRatio, ScrollView, Text, View } from 'react-
 import type { ComponentRef, ReactNode } from 'react';
 import { DomainError } from '../domain/model';
 import { noticeTextBlocks } from '../domain/notice';
-import type { NoticeDocument, NoticeTemplate } from '../domain/notice';
+import type { PaperDocument, NoticeTemplate } from '../domain/notice';
 import { captureReleasePath, noticeCapturePlan } from '../domain/noticePng';
 import type { NoticeSize } from '../domain/noticePng';
 import { inspectNoticePng } from '../data/noticeFiles';
@@ -21,7 +21,7 @@ export type NoticePreview = NoticePreviewImage;
 export const releaseNoticeCapture = async (uri: string) => { try { const { releaseCapture } = await import('react-native-view-shot'); releaseCapture(captureReleasePath(uri)); } catch { /* Temporary capture only. */ } };
 const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 export function NoticeCapture({ document, width, prepare, authorize, onReady, onError }: {
-  document: NoticeDocument; width: number; prepare: () => void; authorize: () => Promise<void>; onReady: (result: NoticePreview) => void; onError: (error: Error) => void;
+  document: PaperDocument; width: number; prepare: () => void; authorize: () => Promise<void>; onReady: (result: NoticePreview) => void; onError: (error: Error) => void;
 }) {
   useLanguage();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null); const mounted = useRef(true); const started = useRef(false);
@@ -78,12 +78,12 @@ export function NoticeCapture({ document, width, prepare, authorize, onReady, on
         if (!candidate.startsWith('file://')) candidate = `file://${candidate}`;
         const scale = 1080 / doc.width;
         const regions = document.items.map((item, n) => { const row = rows.current.get(item.id)!; return { label: tr`第 ${n + 1} 項商品`, top: (row.top + 2) * scale, bottom: (row.top + row.height - 2) * scale }; });
-        regions.push({ label: tr("付款說明及頁尾"), top: (footer.current.top + 4) * scale, bottom: (footer.current.bottom - 2) * scale });
+        regions.push({ label: document.payment ? tr("付款說明及頁尾") : tr("訂單通知"), top: (footer.current.top + 4) * scale, bottom: (footer.current.bottom - 2) * scale });
         stage = 'png-validation'; const actual = await inspectNoticePng(candidate, regions);
         stage = 'layout';
         if (!mounted.current || version !== observation.current || AppState.currentState !== 'active') throw new DomainError('render', '產生期間頁面或佈局改變，已丟棄結果。');
         if (actual.width !== plan.expectedWidth || Math.abs(actual.height - plan.expectedHeight) > 2) throw new DomainError('render', `PNG 尺寸不符：${actual.width} × ${actual.height} px，預期 1080 × ${plan.expectedHeight} px。未裁切內容，請回報此尺寸。`);
-        callbacks.current.onReady({ uri: candidate, width: actual.width, height: actual.height, captureMs, template: document.template, identity: noticeRenderIdentity(document) }); candidate = null;
+        callbacks.current.onReady({ uri: candidate, sha256:actual.sha256, width: actual.width, height: actual.height, captureMs, template: document.template, identity: noticeRenderIdentity(document) }); candidate = null;
       } catch (cause) {
         if (mounted.current) callbacks.current.onError(noticeFailure(stage, document.template, cause));
       } finally { if (candidate) await releaseNoticeCapture(candidate); }

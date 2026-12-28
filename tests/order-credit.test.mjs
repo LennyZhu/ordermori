@@ -223,3 +223,28 @@ test('[150 A2] copying a credited order never reuses its payment link, confirmat
   assert.deepEqual(await account(),before);
   assert.deepEqual(await s.getPaymentRequest(id),notice);
 });
+
+for(const code of ['HKD','CNY','TWD','JPY','KRW']) test('[160 A1B] '+code+' confirmation shows applied balance and actual remaining due',async t=>{
+  for(const amount of [40,100]){
+    const {s,unit,create,change,account}=await setup(t,code,24);
+    const id=await create(amount*unit),before=await account();
+    const preview=async()=>s.getOrderConfirmation(id,(await s.getCurrencyOrder(id)).order.revision,
+      {locale:'en',template:'soft',removeBranding:false});
+    const doc=await preview(),blocks=noticeTextBlocks(doc);
+    assert.equal(doc.paid,amount===100);
+    assert.equal(doc.prepaidCents,amount*unit);
+    assert.equal(doc.totalCents,100*unit);
+    assert.ok(blocks.gross.includes('100'));
+    assert.ok(blocks.credit.includes(String(amount)));
+    assert.ok(blocks.total.endsWith((100-amount)+(unit===1?'':'.00')));
+    assert.deepEqual(await account(),before);
+    if(amount===40){
+      await change(id,'mark_paid');
+      const paid=noticeTextBlocks(await preview());
+      assert.ok(paid.total.endsWith(unit===1?'0':'0.00'));
+      assert.ok(paid.title.includes('Paid'));
+    }
+    await change(id,'refund');
+    await assert.rejects(preview());
+  }
+});

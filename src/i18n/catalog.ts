@@ -1,5 +1,11 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {id:'confirmationStyle',zh:'訂單通知樣式',en:'Order summary style'},
+  {id:'confirmationLanguage',zh:'訂單通知語言',en:'Order summary language'},
+  {id:'confirmationTitle',zh:'訂單通知',en:'Order Summary'},
+  {id:'confirmationInvalid',zh:'此訂單目前不能製作訂單通知。',en:'This order cannot be shared as a summary.'},
+  {id:'confirmationPrivacy',zh:'只供核對商品及金額，不含收款資料或備註。',en:'For checking items and prices. Payment details and notes are excluded.'},
+  {id:'confirmationFailed',zh:'訂單通知未能匯出，請重新預覽後再試。',en:'Could not export the order summary. Preview it again and retry.'},
   {id:'variantLabel',zh:'規格',en:'Variant'},
   {id:'variantOptional',zh:'規格（選填）',en:'Variant (optional)'},
   {id:'variantExample',zh:'例如：黑色 / M、01 色號',en:'e.g. Black / M or Shade 01'},
