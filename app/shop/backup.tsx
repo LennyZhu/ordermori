@@ -16,6 +16,7 @@ function impactMessage({impact}: BackupPreview) {
   if (!impact?.total) return '';
   const {arrivals,notes,settings} = impact;
   return [
+    ...(impact.batchLinks ? [tr`將取代或移除 ${impact.batchLinks} 筆訂單批次關聯。`] : []),
     ...(impact.batches ? [tr`將取代或移除 ${impact.batches} 個批次。`] : []),
     ...(impact.logistics ? [tr`將更改或移除 ${impact.logistics} 張訂單的物流資料，可能恢復已清空的內容。`] : []),
     ...(impact.drafts ? [tr`將取代或移除 ${impact.drafts} 份草稿。`] : []),

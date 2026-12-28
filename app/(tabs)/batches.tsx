@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, FlatList, Keyboard, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { useRouter } from 'expo-router';
+import { orderMoney } from '../../src/ui/currencyPresentation';
 import { useApp } from '../../src/AppProvider';
 import { batchStatus, type Batch, type BatchAction } from '../../src/data/batches';
 import { hongKongDay, monthDay } from '../../src/domain/businessDates';
 import { errorMessage } from '../../src/domain/model';
 import { tr, trMessage } from '../../src/i18n';
 import { useLanguage } from '../../src/i18n/react';
-import { ActionButton, CompactField, SectionHeading, TextAction, e } from '../../src/ui/editorial';
+import { ActionButton, CompactField, OrderStates, SectionHeading, TextAction, e } from '../../src/ui/editorial';
 import { color, ErrorNotice, Loading, s } from '../../src/ui/common';
 
 type Status=ReturnType<typeof batchStatus>;
@@ -54,15 +56,14 @@ export default function Batches(){
         {!!data?.rows.length && <>
           <CompactField placeholder={tr('搜尋批次名稱')} accessibilityLabel={tr('搜尋批次名稱')} value={query}
             autoCorrect={false} onChangeText={setQuery} leading={<Ionicons name="search-outline" size={18} color={color.muted}/>}/>
-          <View style={{flexDirection:'row',flexWrap:'wrap',backgroundColor:color.mutedSurface,borderRadius:11,paddingHorizontal:2}}>
+          <View style={[e.rowWrap,{gap:6}]}>
             {(['active','open','closed','archived'] as const).map(key=>
               <Pressable key={key} accessibilityRole="button" accessibilityState={{selected:key===filter}} onPress={()=>setFilter(key)}
-                style={{flexGrow:1,flexBasis:'25%',minWidth:68,minHeight:44,paddingVertical:4,paddingHorizontal:2}}>
-                <View style={{flex:1,justifyContent:'center',borderRadius:8,backgroundColor:key===filter?color.surface:'transparent'}}>
-                  <Text style={[e.fieldLabel,{textAlign:'center',color:key===filter?color.ink:color.muted,fontWeight:key===filter?'600':'500'}]}>
-                    {key==='active'?tr('全部'):statusName(key)}
-                  </Text>
-                </View>
+                style={{flexGrow:1,justifyContent:'center',minHeight:44,paddingHorizontal:9,borderRadius:10,
+                  backgroundColor:key===filter?color.ink:color.surface}}>
+                <Text style={[e.fieldLabel,{textAlign:'center',color:key===filter?color.surface:color.ink}]}>
+                  {key==='active'?tr('全部'):statusName(key)}
+                </Text>
               </Pressable>)}
           </View>
         </>}
@@ -96,13 +97,22 @@ export default function Batches(){
 }
 
 function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string;today:string;close:()=>void;saved:(action?:BatchAction)=>void}){
-  const {store}=useApp();
+  const {store,version}=useApp();
+  const router=useRouter();
   useLanguage();
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [orders,setOrders]=useState<Awaited<ReturnType<typeof store.batchOrders>>>();
+  useEffect(()=>{
+    if(!batch)return;
+    let live=true;
+    store.batchOrders(batch.id).then(rows=>{if(live)setOrders(rows);})
+      .catch(cause=>{if(live)setError(errorMessage(cause));});
+    return ()=>{live=false;};
+  },[store,batch,version]);
   const [editing,setEditing]=useState(!batch);
   const [name,setName]=useState(batch?.name??'');
   const [dates,setDates]=useState({cutoff:batch?.cutoff??null,expected_arrival:batch?.expected_arrival??null});
   const [field,setField]=useState<DateField>();
-  const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const lock=useRef(false);
   async function commit(action?:BatchAction){
     if(lock.current)return;
@@ -111,6 +121,16 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
       if(action && batch)await store.changeBatch(batch.id,batch.revision,action);
       else await store.saveBatch(shopId,{name,...dates},batch);
       saved(action);
+    }catch(cause){setError(errorMessage(cause));}
+    finally{lock.current=false;setBusy(false);}
+  }
+  async function newOrder(){
+    if(!batch || lock.current)return;
+    lock.current=true;setBusy(true);setError('');
+    try{
+      const draft=await store.openCurrencyDraft(null,batch);
+      close();
+      router.push({pathname:'/order/new',params:{draftId:draft.requestId}});
     }catch(cause){setError(errorMessage(cause));}
     finally{lock.current=false;setBusy(false);}
   }
@@ -151,6 +171,20 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
               <ActionButton title={toggleLabel} secondary disabled={busy} onPress={()=>confirm(batch?.closed?'reopen':'close',toggleLabel)}/>}
             <TextAction title={tr('封存批次')} icon="archive-outline" disabled={busy} onPress={()=>confirm('archive',tr('封存批次'))}/>
           </>}
+        {!editing && batch && <View style={{gap:8}}>
+          <SectionHeading title={tr('相關訂單')+(orders?' · '+orders.length:'')} right={batchStatus(batch,today)==='open' &&
+            <TextAction title={tr('新增訂單')} icon="add" disabled={busy} onPress={newOrder}/>}/>
+          {orders?.length===0 && <Text style={e.caption}>{tr('此批次尚未有訂單。')}</Text>}
+          {orders?.map(item=><Pressable key={item.id} accessibilityRole="button" disabled={busy}
+            onPress={()=>{close();router.push({pathname:'/order/[id]',params:{id:item.id}});}}
+            style={({pressed})=>[e.surface,e.inset,{gap:6},pressed&&e.pressed]}>
+            <View style={e.rowWrap}>
+              <Text style={[e.body,{flexGrow:1}]}>{item.buyer_identifier}</Text>
+              <Text style={e.numeric}>{orderMoney(item.total_cents,item.currency,true)}</Text>
+            </View>
+            <View style={e.rowWrap}><Text style={[e.caption,{flexGrow:1}]}>{item.order_number}</Text><OrderStates order={item} compact/></View>
+          </Pressable>)}
+        </View>}
       </ScrollView>
     </SafeAreaView>
   </Modal>;

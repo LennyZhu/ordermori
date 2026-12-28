@@ -148,14 +148,14 @@ export default function OrdersScreen() {
           {data && !data.quota.canCreate && <Text style={e.caption}>{trMessage(data.quota.clockRollback ? QUOTA_CLOCK_ERROR : QUOTA_EXHAUSTED)}</Text>}
         </View>
       </View>}
-      renderItem={({ item, index }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.buyer_identifier}，${item.order_number}，${orderMoney(item.total_cents,item.currency)}，${tr(statusText[item.order_status])}，${tr(statusText[item.payment_status])}，${tr(statusText[item.fulfillment_status])}${summaries ? "，"+progress(summaries.get(item.id)) : ""}`}
+      renderItem={({ item, index }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.buyer_identifier}，${item.order_number}，${item.batch_name?item.batch_name+"，":""}${orderMoney(item.total_cents,item.currency)}，${tr(statusText[item.order_status])}，${tr(statusText[item.payment_status])}，${tr(statusText[item.fulfillment_status])}${summaries ? "，"+progress(summaries.get(item.id)) : ""}`}
         onPress={() => router.push({ pathname: '/order/[id]', params: { id: item.id } })}
         style={({ pressed }) => [h.orderRow, { opacity: pressed ? 0.6 : 1,
           borderTopLeftRadius: index === 0 ? 14 : 0, borderTopRightRadius: index === 0 ? 14 : 0,
           borderBottomLeftRadius: index === visibleOrders.length - 1 ? 14 : 0, borderBottomRightRadius: index === visibleOrders.length - 1 ? 14 : 0 }]}>
         <View style={[e.row, { alignItems: 'flex-start' }]}><Text style={[e.body, { flex: 1, minWidth: 0, fontWeight: '500' }]}>{item.buyer_identifier}</Text>
           <Text style={[e.numeric, { fontSize: 16, fontWeight: '600', maxWidth: '50%' }]}>{orderMoney(item.total_cents,item.currency)}</Text></View>
-        <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}</Text><OrderStates order={item} compact />
+        <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}{item.batch_name?" · "+item.batch_name:""}</Text><OrderStates order={item} compact />
         {summaries?.has(item.id) && <Text style={[e.caption,!!summaries.get(item.id)?.out_of_stock && {color:color.error}]}>
           {progress(summaries.get(item.id))}
         </Text>}

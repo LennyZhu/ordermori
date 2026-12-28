@@ -2,6 +2,8 @@ import { itemLabel } from '../domain/variant';
 import { PAYPAL_METHOD_ID, validatePaypalUrl } from '../domain/paymentLink';
 import { inspectMoneyInput, moneyFromMinor, moneyInputText } from '../domain/staged/money';
 import type { Account } from '../data/prepayments';
+import { OrderBatch } from './OrderBatch';
+import type { BatchRef } from '../data/batches';
 import { CustomerPicker } from './Customers';
 import type { Customer } from '../data/customers';
 import { trackedEdits } from './arrivalPresentation';
@@ -52,6 +54,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
   // cannot fit at their minimum widths after this small width redistribution.
   const itemFieldsExpanded = expandedFields || width - insets.left - insets.right - 64 < 326 + Math.max(0, Math.ceil(30 * fontScale) - 32);
   const isNew = !orderId;
+  const selectedBatch=useRef<BatchRef|null>(null);
   const customer=useRef<Customer|null>(null);
   const [variantRows,setVariantRows]=useState<Set<string>>(()=>new Set());
   const [customerOpen,setCustomerOpen]=useState(false);
@@ -115,12 +118,12 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
   const persist = useCallback((value:OrderWriteInput,seq:number):Promise<boolean> => {
     if(!isNew) return Promise.resolve(true);
     if(closed.current || !request.current) return Promise.resolve(false);
-    const requestId=request.current, code=actualCurrency.current, customerId=customer.current?.id;
+    const requestId=request.current, code=actualCurrency.current, customerId=customer.current?.id,batch=selectedBatch.current??undefined;
     const write=draftWrites.current.then(async()=>{
       if(request.current!==requestId || actualCurrency.current!==code) return false;
       if(seq<=writtenSeq.current) return seq===writtenSeq.current;
       try {
-        const written=await store.saveCurrencyDraft(requestId,seq,{...currencyOrderInput(draftFromEditor(value),code),customerId},writtenSeq.current);
+        const written=await store.saveCurrencyDraft(requestId,seq,{...currencyOrderInput(draftFromEditor(value),code),customerId,batch},writtenSeq.current);
         if(written) writtenSeq.current=seq;
         if(alive.current && seq===sequence.current) {
           setDraftError(written?'':'草稿未能儲存。');setDraftStatus(written?'草稿已儲存在此 iPhone':'草稿已關閉');
@@ -153,7 +156,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
       } else {
         const draft = await store.openCurrencyDraft(request.current || initialDraft.current);
         if (!active) { releaseBlank(draft.requestId); return; }
-        setBalance(null);setCreditText('');customer.current=draft.customer??null;
+        setBalance(null);setCreditText('');customer.current=draft.customer??null;selectedBatch.current=draft.batch??null;
         request.current = draft.requestId; sequence.current = draft.editSeq; writtenSeq.current=draft.editSeq;
         actualCurrency.current=draft.currency;setCurrency(draft.currency);setUsesDefault(draft.usesDefault);
         storedPayment.current = null;
@@ -260,7 +263,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
       try {
         await draftWrites.current;
         if(!alive.current) return;
-        const changed=await store.changeDraftCurrency(request.current,writtenSeq.current,currencyOrderInput(value,code),next,customer.current?.id??null);
+        const changed=await store.changeDraftCurrency(request.current,writtenSeq.current,currencyOrderInput(value,code),next,customer.current?.id??null,selectedBatch.current);
         if(!alive.current) return;
         reviewAttempt.current++;review.invalidate('idle');
         sequence.current=changed.editSeq;writtenSeq.current=changed.editSeq;
@@ -371,7 +374,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
       if(options.paymentLinkConfirmationToken && review.commitOptions(value,code).paymentLinkConfirmationToken!==options.paymentLinkConfirmationToken) {
         throw new DomainError('payment_link_data','付款連結資料或確認會話無效，請重新核對。');
       }
-      const id = orderId ?? await store.createCurrencyOrder(request.current,currencyOrderInput(value,code),{...options,credit,customerId:customer.current?.id??null,expectedDraftEditSeq:writtenSeq.current});
+      const id = orderId ?? await store.createCurrencyOrder(request.current,currencyOrderInput(value,code),{...options,credit,batch:selectedBatch.current,customerId:customer.current?.id??null,expectedDraftEditSeq:writtenSeq.current});
       if (orderId) await store.updateCurrencyOrder(orderId,revision.current,currencyOrderInput(value,code),{...options,arrivalConfirmation:arrivalConfirmation ?? undefined});
       if(alive.current) router.replace({ pathname: '/order/[id]', params: { id } });
     } catch (cause) {
@@ -450,6 +453,8 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
           leading={<Ionicons name="person-outline" size={18} color={color.ink} />} placeholder={tr("IG 用戶名、稱呼或客戶代號")}
           autoCapitalize="none" autoCorrect={false} value={form.buyer} editable={!busy} error={fields.buyer}
           onFocus={() => revealInput('buyer')} onBlur={() => releaseInput('buyer')} onChangeText={(value) => change({ ...form, buyer: value }, 'buyer')} />
+        {isNew && <OrderBatch selection={selectedBatch.current??undefined} disabled={busy||preparingReview}
+          choose={row=>{if(!saving.current && !closed.current){selectedBatch.current=row;change({...form});}}}/>}
       </View>
       <View style={f.section} onLayout={(event) => { sectionPositions.current.items = event.nativeEvent.layout.y; }}>
         <SectionHeading title={tr`商品明細 · ${form.items.length}`} right={<TextAction title={tr("加入商品")} icon="add" disabled={busy || form.items.length >= 20}

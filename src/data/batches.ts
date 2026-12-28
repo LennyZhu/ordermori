@@ -36,3 +36,21 @@ export function validateBatch(input:BatchInput) {
 export function batchConflict():never {
   throw new DomainError('conflict','批次已變更或不存在，請返回批次列表重新開啟。');
 }
+
+// Keep the link revision after unlinking to reject stale reassignments.
+export const ORDER_BATCH_MIGRATION={version:26,sql:`
+CREATE TABLE order_batches (
+ order_id TEXT NOT NULL PRIMARY KEY,
+ shop_id TEXT NOT NULL,
+ batch_id TEXT,
+ revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+ FOREIGN KEY(order_id,shop_id) REFERENCES orders(id,shop_id),
+ FOREIGN KEY(batch_id,shop_id) REFERENCES purchase_batches(id,shop_id)
+);
+CREATE INDEX batch_orders ON order_batches(shop_id,batch_id);
+`};
+export type BatchRef=Pick<Batch,'id'|'revision'>;
+export function batchRef({id,revision}:BatchRef):BatchRef {return {id,revision};}
+export function unavailableBatch():never {
+  throw new DomainError('conflict','批次已變更或已停止接單，請重新選擇。');
+}

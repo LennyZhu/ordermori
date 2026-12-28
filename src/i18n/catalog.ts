@@ -1,5 +1,13 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {"id": "batchLinksImpact", "zh": "將取代或移除 %{v0} 筆訂單批次關聯。", "en": "Order batch links to replace or remove: %{v0}."},
+  {"id": "batchPick", "zh": "選擇批次", "en": "Choose batch"},
+  {"id": "batchNone", "zh": "不加入批次", "en": "No batch"},
+  {"id": "batchOptional", "zh": "批次（選填）", "en": "Batch (optional)"},
+  {"id": "batchStale", "zh": "批次已變更或已停止接單，請重新選擇。", "en": "This batch changed or closed. Choose again."},
+  {"id": "batchAssign", "zh": "更改訂單所屬批次？", "en": "Change this order’s batch?"},
+  {"id": "batchAccept", "zh": "確認更改", "en": "Confirm change"},
+  {"id": "batchNoOrders", "zh": "此批次尚未有訂單。", "en": "No orders in this batch yet."},
   {"id": "batchTitle", "zh": "批次", "en": "Batches"},
   {"id": "batchAdd", "zh": "新增批次", "en": "New batch"},
   {"id": "batchEdit", "zh": "編輯批次", "en": "Edit batch"},

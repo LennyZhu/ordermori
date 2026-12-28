@@ -10,6 +10,7 @@ export interface ManagementImpact {
   readonly notes: Counts;
   readonly settings: Counts;
   readonly batches?:number;
+  readonly batchLinks?:number;
   readonly logistics?: number;
   readonly drafts?: number;
   readonly costs?: number;
@@ -100,8 +101,10 @@ export function managementImpact(local: BackupData, incoming: BackupData): Manag
     const next=incomingBatches.get(row.id);
     return !next || Object.keys(row).some(key=>row[key]!==next[key]);
   }).length;
-  const total = batches + logistics + drafts + costOrders.size + affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
-  return Object.freeze({ arrivals,notes,settings,...(batches?{batches}:{}),...(logistics?{logistics}:{}),...(drafts?{drafts}:{}),...(costOrders.size?{costs:costOrders.size}:{}),...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
+  const changedLinks=compare(local.order_batches,incoming.order_batches,['shop_id','order_id'],'batch_id');
+  const batchLinks=changedLinks.removed+changedLinks.replaced;
+  const total = batchLinks + batches + logistics + drafts + costOrders.size + affected.size + cancellations + [arrivals,notes,settings].reduce((n,c) => n+c.removed+c.replaced,0);
+  return Object.freeze({ arrivals,notes,settings,...(batchLinks?{batchLinks}:{}),...(batches?{batches}:{}),...(logistics?{logistics}:{}),...(drafts?{drafts}:{}),...(costOrders.size?{costs:costOrders.size}:{}),...(affected.size ? {customers:affected.size} : {}),...(cancellations ? {cancellations} : {}),total });
 }
 
 // Bind both complete validated snapshots, including unchanged records. Keep the

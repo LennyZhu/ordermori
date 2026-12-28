@@ -1,6 +1,7 @@
 import { itemLabel } from '../../src/domain/variant';
 import { OrderLogistics } from '../../src/ui/OrderLogistics';
 import { OrderCosts } from '../../src/ui/OrderCosts';
+import { OrderBatch } from '../../src/ui/OrderBatch';
 import { InternalNote, useArrivalControls } from '../../src/ui/OrderManagement';
 import { tr, trMessage } from "../../src/i18n";
 import { useLanguage } from "../../src/i18n/react";
@@ -122,6 +123,7 @@ export default function OrderDetailScreen() {
           {!inconsistent && management.evidenceValid && !error &&
             <TextAction title={tr('複製訂單')} icon="copy-outline" disabled={busy} onPress={()=>copyOrder(order.revision)} />}
         </View>
+        <OrderBatch key={id} order={order} disabled={busy||inconsistent||!management.evidenceValid||!!error}/>
         {(inconsistent || order.financial_locked_at) && <View style={[e.row, { alignItems: 'flex-start' }]}>
           <Ionicons name="lock-closed-outline" size={14} color={color.muted} />
           <Text style={[e.caption, { flex: 1 }]}>{inconsistent ? tr(financialProtectionMessage) : tr("曾確認付款，金額及對外資料已永久鎖定。")}</Text>

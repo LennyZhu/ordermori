@@ -61,6 +61,7 @@ function ui({ store, pro, changes, alerts = [], backup, orderId, devicePreferenc
       if (name.endsWith('/OrderLogistics')) return load('src/ui/OrderLogistics.tsx');
       if (name.endsWith('/paymentClipboardNative')) return {loadNativeClipboardWriter:()=>async text=>{opened.push(text);return true;}};
       if (name.endsWith('/OrderCosts')) return load('src/ui/OrderCosts.tsx');
+      if (name.endsWith('/OrderBatch')) return load('src/ui/OrderBatch.tsx');
       if (name.endsWith('/OrderManagement')) return load('src/ui/OrderManagement.tsx');
       for (const component of ['OrderPaymentSection','ProductEditorModal','PaymentRequestActions']) {
         if (name.endsWith('/'+component)) return { [component]:component };
@@ -1076,4 +1077,26 @@ test('batch controls stay hidden until first batch and remain accessible after f
   assert.deepEqual(Array.from(list().data,row=>row.id),['2']);
   await i18n.language.select('en');
   assert.ok(button(header(),'Archived').props.accessibilityState.selected);
+});
+
+test('batch picker shows only open choices and confirms historical order changes',async t=>{
+  await translations('zh-HK');
+  const f=await fixture();
+  t.after(()=>f.db.close());
+  const store=f.store,alerts=[],screen=ui({store,alerts});
+  const id=await order(f),detail=await store.getCurrencyOrder(id);
+  const {shopId}=await store.listBatches();
+  const add=name=>store.saveBatch(shopId,{name,cutoff:null,expected_arrival:null});
+  const active=await add('Group A'),closed=await add('Group B');
+  await store.changeBatch(closed,1,'close');
+  const render=screen.mount(screen.load('src/ui/OrderBatch.tsx').OrderBatch,{order:detail.order,disabled:false});
+  render();await settle();
+  button(render(),'批次（選填）').props.onPress();
+  const list=find(render(),node=>node.type==='FlatList').props;
+  assert.deepEqual(Array.from(list.data,row=>row.id),[active]);
+  list.renderItem({item:list.data[0]}).props.onPress();
+  assert.equal((await store.orderBatch(id)).batch,null);
+  await alerts[0][2][1].onPress();
+  assert.equal((await store.orderBatch(id)).batch.id,active);
+  assert.deepEqual(await store.getCurrencyOrder(id),detail);
 });

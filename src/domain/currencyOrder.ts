@@ -35,10 +35,10 @@ export function assertPaymentCurrency(kind: unknown, currency: CurrencyCode) {
 export interface CurrencyOrderInput {
   version: 3; currency: CurrencyCode; minorUnitDigits: 0 | 2; input: OrderWriteInput;
 }
-export interface CurrencyDraftEnvelope extends Omit<CurrencyOrderInput, 'input'> { customerId?: string; input: OrderWriteInput | LinkDraftInput }
+export interface CurrencyDraftEnvelope extends Omit<CurrencyOrderInput, 'input'> { customerId?: string; batch?: import('../data/batches.ts').BatchRef; input: OrderWriteInput | LinkDraftInput }
 export interface CurrencyDraft extends CurrencyDraftEnvelope { requestId: string; shopId: string; editSeq: number }
 export type CurrencyOrder = Order & { currency: CurrencyCode; minor_unit_digits: 0 | 2 };
-export type CurrencyHomeData = Omit<HomeData,'orders'> & {orders:CurrencyOrder[]};
+export type CurrencyHomeData = Omit<HomeData,'orders'> & {orders:(CurrencyOrder & {batch_name?:string|null})[]};
 export type CurrencyOrderDetail = Omit<StoredOrderDetail, 'order'> & { order: CurrencyOrder };
 function keys(value: unknown, allowed: string[]) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype,null].includes(Object.getPrototypeOf(value)) ||
@@ -63,9 +63,14 @@ export function captureCurrencyInput(value: CurrencyOrderInput): CurrencyOrderIn
 }
 export function captureCurrencyDraft(value: CurrencyDraftEnvelope, shopId: string): CurrencyDraftEnvelope {
   // Draft link selections have raw URL text, never order consent or capabilities.
-  keys(value,['version','currency','minorUnitDigits','input','customerId']);
-  const {customerId,...source}=value;
+  keys(value,['version','currency','minorUnitDigits','input','customerId','batch']);
+  const {customerId,batch,...source}=value;
   const copy: CurrencyDraftEnvelope = captureCurrencyInput(source as CurrencyOrderInput);
+  if(batch!==undefined){
+    keys(batch,['id','revision']);
+    if(typeof batch.id!=='string'||!batch.id.trim()||batch.id.length>128||!Number.isSafeInteger(batch.revision)||batch.revision<1) throw currencyError();
+    copy.batch={id:batch.id,revision:batch.revision};
+  }
   if (customerId!==undefined) {
     if (typeof customerId!=='string' || !customerId.trim() || customerId.length>128) throw currencyError();
     copy.customerId=customerId;
@@ -88,8 +93,8 @@ export function pristineCurrencyDraft(value: Pick<CurrencyDraftEnvelope,'input'>
     i.items[0].quantity==='1' && i.discount==='' && i.shipping==='included' && i.shippingFee==='0' && i.payment==null;
 }
 // Opening an editor may populate the shop default before any user input.
-export function untouchedDraft({input,customerId}:Pick<CurrencyDraftEnvelope,'input'|'customerId'>,editSeq:number) {
-  return editSeq===0 && !customerId && !input.paymentChosen && input.payment?.kind!=='payment_link' &&
+export function untouchedDraft({input,customerId,batch}:Pick<CurrencyDraftEnvelope,'input'|'customerId'|'batch'>,editSeq:number) {
+  return editSeq===0 && !batch && !customerId && !input.paymentChosen && input.payment?.kind!=='payment_link' &&
     pristineCurrencyDraft({input:{...input,payment:null}});
 }
 export function evaluateCurrencyOrder(value: CurrencyOrderInput, strict = true) {

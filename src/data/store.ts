@@ -1,6 +1,6 @@
 import { canNotifyShipment } from '../domain/shippingNotice.ts';
 import type { ShippingNotice } from '../domain/shippingNotice.ts';
-import { BATCH_MIGRATION, batchConflict, validateBatch, type Batch, type BatchAction, type BatchInput } from './batches.ts';
+import { BATCH_MIGRATION, ORDER_BATCH_MIGRATION, batchStatus, unavailableBatch, batchRef, type BatchRef, batchConflict, validateBatch, type Batch, type BatchAction, type BatchInput } from './batches.ts';
 import { hongKongDay } from '../domain/businessDates.ts';
 import { LOGISTICS_MIGRATION, emptyLogistics, validLogistics, hasLogistics } from './logistics.ts';
 import type { LogisticsFields } from './logistics.ts';
@@ -52,7 +52,7 @@ import type { PaymentCopyKind } from '../domain/paymentMessage.ts';
 import { copyOrderWriteInput, linkError, samePaymentLinkSelection, unavailablePaymentLinkRuntime, validateLinkDraft } from './paymentLinkData.ts';
 import type { DataDraft, LinkCommitOptions, LinkDraftInput, LinkReviewTarget, OrderWriteInput, PaymentLinkRuntime, StoredOrderDetail } from './paymentLinkData.ts';
 
-type CreateOptions = LinkCommitOptions & {customerId?:string|null;credit?:Credit};
+type CreateOptions = LinkCommitOptions & {batch?:BatchRef|null;customerId?:string|null;credit?:Credit};
 type OrderEditOptions = LinkCommitOptions & { arrivalConfirmation?: EditConfirmation };
 type Binding = string | number | null;
 export interface DatabasePort {
@@ -210,7 +210,12 @@ export class OrderStore {
         }
         if(activeVersion===VARIANT_MIGRATION.version) {
           await this.db.exec(BATCH_MIGRATION.sql);
+          activeVersion=BATCH_MIGRATION.version;
           await this.db.exec(`PRAGMA user_version=${BATCH_MIGRATION.version}`);
+        }
+        if(activeVersion===BATCH_MIGRATION.version){
+          await this.db.exec(ORDER_BATCH_MIGRATION.sql);
+          await this.db.exec(`PRAGMA user_version=${ORDER_BATCH_MIGRATION.version}`);
         }
         if (options.activateQuota !== false) await monthlyQuota(this.db, this.now());
       });
@@ -364,6 +369,51 @@ export class OrderStore {
     });
     this.emit();
   }
+  private async openBatch(shop:string,ref:BatchRef,now:string) {
+    const row=await this.db.first<Batch>('SELECT * FROM purchase_batches WHERE shop_id=? AND id=?',[shop,ref.id]);
+    if(!row || row.revision!==ref.revision || batchStatus(row,hongKongDay(new Date(now)))!=='open') unavailableBatch();
+  }
+  async batchOrders(id:string) {
+    return this.enqueue(async()=>{
+      const shop=(await this.state()).active_shop_id;
+      const rows=await this.db.all<CurrencyHomeData['orders'][number]>(`SELECT orders.* FROM order_batches b
+        JOIN orders ON orders.id=b.order_id AND orders.shop_id=b.shop_id
+        WHERE b.shop_id=? AND b.batch_id=? AND ${visibleOrder('orders.id')}
+        ORDER BY orders.created_at DESC,orders.order_number DESC`,[shop,id]);
+      rows.forEach(row=>currencyContext(row));
+      return rows;
+    });
+  }
+  private async batchLink(id:string,shop:string){
+    return this.db.first<{batch_id:string|null;revision:number}>('SELECT batch_id,revision FROM order_batches WHERE order_id=? AND shop_id=?',[id,shop]);
+  }
+  async orderBatch(id:string){
+    return this.enqueue(async()=>{
+      const order=await this.ownedOrder(id);
+      const link=await this.batchLink(id,order.shop_id);
+      const batch=link?.batch_id ? await this.db.first<Batch>('SELECT * FROM purchase_batches WHERE id=? AND shop_id=?',[link.batch_id,order.shop_id]):null;
+      if(link?.batch_id && !batch)batchConflict();
+      return {batch,revision:link?.revision??0};
+    });
+  }
+  async assignBatch(id:string,orderRevision:number,linkRevision:number,from:BatchRef|null,to:BatchRef|null){
+    const source=from && batchRef(from),target=to && batchRef(to);
+    return this.manage(async()=>{
+      const order=await this.managementOrder(id,orderRevision);
+      if(order.payment_status==='refunded'||order.fulfillment_status!=='pending'||
+        await this.orderFinancialState(order)==='inconsistent') conflict();
+      const link=await this.batchLink(id,order.shop_id);
+      if((link?.revision??0)!==linkRevision || (link?.batch_id??null)!==(source?.id??null) ||
+        source?.id===target?.id || linkRevision>=Number.MAX_SAFE_INTEGER) batchConflict();
+      const now=this.now();
+      if(source)await this.openBatch(order.shop_id,source,now);
+      if(target)await this.openBatch(order.shop_id,target,now);
+      const result=await this.db.run(`INSERT INTO order_batches(order_id,shop_id,batch_id,revision) VALUES(?,?,?,1)
+        ON CONFLICT(order_id) DO UPDATE SET batch_id=excluded.batch_id,revision=order_batches.revision+1
+        WHERE order_batches.shop_id=excluded.shop_id AND order_batches.revision=?`,[id,order.shop_id,target?.id??null,linkRevision]);
+      if(result.changes!==1)batchConflict();
+    });
+  }
   async listBatches() {
     return this.enqueue(async()=>{
       const shopId=(await this.state()).active_shop_id;
@@ -503,7 +553,9 @@ export class OrderStore {
     });
   }
   // null starts a new draft. Legacy callers without a target resume the latest.
-  async openCurrencyDraft(target?:string|null):Promise<CurrencyDraft & { usesDefault: boolean; customer?:Customer }> {
+  async openCurrencyDraft(target?:string|null,initialBatch?:BatchRef):Promise<CurrencyDraft & { usesDefault: boolean; customer?:Customer }> {
+    const selected=initialBatch && batchRef(initialBatch);
+    if(selected && target!==null)batchConflict();
     return this.enqueue(()=>this.atomic(async()=>{
       const state=await this.state();
       const row=target===null ? null : target===undefined
@@ -522,6 +574,10 @@ export class OrderStore {
       const choice=defaultRow && paymentSupportsCurrency(defaultRow.kind,currency)?await this.paymentChoice(this.paymentFromRow(defaultRow)):null;
       input.payment=choice?.status==='ready'?choice.snapshot:null;
       const envelope:CurrencyDraftEnvelope={version:3,currency,minorUnitDigits:moneyFromMinor(currency,0).minorUnitDigits,input};
+      if(selected){
+        await this.openBatch(state.active_shop_id,selected,this.now());
+        envelope.batch=selected;
+      }
       const requestId=await this.insertActiveDraft(state.active_shop_id,envelope);
       this.emit();return {...envelope,requestId,shopId:state.active_shop_id,editSeq:0,usesDefault:true};
     }));
@@ -560,6 +616,7 @@ export class OrderStore {
       if(!row || row.edit_seq>editSeq) return false;
       if(expectedEditSeq!==undefined && (row.edit_seq!==expectedEditSeq || editSeq<=expectedEditSeq)) return false;
       const before=this.currencyDraftRow(row),next=captureCurrencyDraft(JSON.parse(serialized),state.active_shop_id);
+      if(next.batch && !(await this.db.first('SELECT 1 FROM purchase_batches WHERE id=? AND shop_id=?',[next.batch.id,state.active_shop_id]))) unavailableBatch();
       if(next.customerId) await this.ownedCustomer(next.customerId,state.active_shop_id);
       if((next.currency!==before.currency || next.minorUnitDigits!==before.minorUnitDigits) && (!pristineCurrencyDraft(before) || !pristineCurrencyDraft(next))) throw currencyError();
       if(next.input.payment?.kind==='payment_link' && !isPaypalSource(next.input.payment)) {
@@ -570,7 +627,8 @@ export class OrderStore {
       this.emit();return true;
     }));
   }
-  async changeDraftCurrency(requestId:string, expectedEditSeq:number, source:CurrencyOrderInput, currency:CurrencyCode, customerId?:string|null):Promise<CurrencyDraft> {
+  async changeDraftCurrency(requestId:string, expectedEditSeq:number, source:CurrencyOrderInput, currency:CurrencyCode, customerId?:string|null, batch?:BatchRef|null):Promise<CurrencyDraft> {
+    const choice=batch && batchRef(batch);
     const captured=captureCurrencyInput({...source,input:{...source.input,payment:undefined}});
     currency=supportedCurrency(currency);
     const result=await this.enqueue(async()=>{
@@ -581,6 +639,12 @@ export class OrderStore {
         const before=this.currencyDraftRow(row);
         if(before.currency!==captured.currency || before.minorUnitDigits!==captured.minorUnitDigits || currency===before.currency) throw currencyError();
         const next=resetDraftCurrency(captured.input,currency),editSeq=expectedEditSeq+1;
+        const selected=choice===undefined?before.batch:choice;
+        if(selected){
+          if(!(await this.db.first('SELECT 1 FROM purchase_batches WHERE id=? AND shop_id=?',[selected.id,state.active_shop_id]))) unavailableBatch();
+          next.batch=batchRef(selected);
+          captureCurrencyDraft(next,state.active_shop_id);
+        }
         const linkedId=customerId===undefined ? before.customerId : customerId;
         if (linkedId!=null) {
           await this.ownedCustomer(linkedId,state.active_shop_id);
@@ -601,7 +665,7 @@ export class OrderStore {
       if(!row || row.edit_seq!==editSeq) throw currencyError();
       const draft=this.currencyDraftRow(row),product=await this.db.first<CatalogProduct>('SELECT * FROM catalog_products WHERE id=? AND shop_id=?',[productId,state.active_shop_id]);
       if(!product || product.revision!==productRevision) throw currencyError();
-      const next:CurrencyDraftEnvelope={customerId:draft.customerId,version:3,currency:draft.currency,minorUnitDigits:draft.minorUnitDigits,
+      const next:CurrencyDraftEnvelope={batch:draft.batch,customerId:draft.customerId,version:3,currency:draft.currency,minorUnitDigits:draft.minorUnitDigits,
         input:appendCurrencyCatalogProduct(draft.input,product,rowId,draft.currency)};
       await this.db.run('UPDATE drafts SET payload=?,edit_seq=edit_seq+1,updated_at=? WHERE request_id=?',[JSON.stringify(next),this.now(),requestId]);
       this.emit();return {...next,requestId,shopId:state.active_shop_id,editSeq:editSeq+1};
@@ -1002,10 +1066,14 @@ export class OrderStore {
       };
       if (!multi && await this.db.first(`SELECT id FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')} AND currency!='HKD' LIMIT 1`,[state.active_shop_id])) throw currencyUnavailable();
       const escaped = search.trim().replace(/[\\%_]/g, '\\$&');
-      const includeTracking=!!escaped && (await this.db.first<{user_version:number}>('PRAGMA user_version'))!.user_version>=LOGISTICS_MIGRATION.version;
+      const schema=(await this.db.first<{user_version:number}>('PRAGMA user_version'))!.user_version;
+      const includeTracking=!!escaped && schema>=LOGISTICS_MIGRATION.version;
+      const batchName=multi && schema>=ORDER_BATCH_MIGRATION.version ? `,(SELECT b.name FROM order_batches l
+        JOIN purchase_batches b ON b.id=l.batch_id AND b.shop_id=l.shop_id
+        WHERE l.order_id=orders.id AND l.shop_id=orders.shop_id) AS batch_name` : '';
       const tracking=includeTracking ? `OR EXISTS (SELECT 1 FROM order_logistics l
         WHERE l.order_id=orders.id AND l.shop_id=orders.shop_id AND instr(lower(l.tracking),lower(?))>0)` : '';
-      const orders = await this.db.all<Order>(`SELECT * FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')} AND (${clauses[filter]})
+      const orders = await this.db.all<Order>(`SELECT orders.*${batchName} FROM orders WHERE shop_id=? AND ${visibleOrder('orders.id')} AND (${clauses[filter]})
         AND (buyer_identifier LIKE ? ESCAPE '\\' OR order_number LIKE ? ESCAPE '\\' ${tracking})
         ORDER BY created_at DESC,order_number DESC`,
         [state.active_shop_id, `%${escaped}%`, `%${escaped}%`, ...(includeTracking?[search.trim()]:[])]);
@@ -1366,6 +1434,7 @@ export class OrderStore {
   private async createOrderCore(requestId: string, input: OrderWriteInput, options: CreateOptions, currencyInput?: CurrencyOrderInput): Promise<string> {
     input = copyOrderWriteInput(input);
     const {paymentLinkConfirmationToken:token,expectedDraftEditSeq,customerId}=options;
+    const selected=options.batch && batchRef(options.batch);
     const credit=options.credit && {...options.credit};
     return this.enqueue(async () => {
       const grant = await this.entitlements.refresh();
@@ -1378,6 +1447,7 @@ export class OrderStore {
           else if (currencyInput.currency!==currencyContext(existing).currency || currencyInput.minorUnitDigits!==currencyContext(existing).minorUnitDigits) throw currencyError();
           // Retry the same request idempotently, but never report a different
           // payment allocation as saved or apply credit to a historical order.
+          if(selected!==undefined && ((await this.batchLink(existing.id,existing.shop_id))?.batch_id??null)!==(selected?.id??null)) batchConflict();
           const debit=await readCredit(this.db,existing);
           if(credit || debit) {
             if(!credit || !debit || credit.customerId!==debit.customer_id ||
@@ -1406,6 +1476,8 @@ export class OrderStore {
         }
         assertPaymentCurrency(input.payment?.kind,draft.currency);
         const now = this.now();
+        const batch=selected===undefined?draft.batch:selected;
+        if(batch)await this.openBatch(state.active_shop_id,batch,now);
         const quota = await monthlyQuota(this.db, now);
         const permission = freeOrderPermission(quota.used, quota.clockRollback);
         if (!permission.allowed && (!grant.unlimited || quota.clockRollback)) throw new DomainError(quota.clockRollback ? 'quota_clock' : 'quota', permission.reason!);
@@ -1418,6 +1490,7 @@ export class OrderStore {
           VALUES(?,?,?,?,?,?,?,'active','unpaid','pending',?,?,?,?,?,?,?,?${currencyInput ? ',?,?' : ''})`,
         [orderId, shop.id, `OM-${String(ordinal).padStart(6, '0')}`, requestId, values.buyer, shop.name, shop.description,
           values.shippingMethod, values.subtotal, values.discount, values.shipping, values.total, values.note, now, now, ...(currencyInput ? [draft.currency,draft.minorUnitDigits] : [])]);
+        if(batch) await this.db.run('INSERT INTO order_batches(order_id,shop_id,batch_id,revision) VALUES(?,?,?,1)',[orderId,shop.id,batch.id]);
         if (linkedId!=null) await this.db.run('INSERT INTO order_customers(order_id,shop_id,customer_id) VALUES(?,?,?)',[orderId,shop.id,linkedId]);
         for (const [position,item] of values.items.entries()) await insertLine(this.db,this.newId(),orderId,shop.id,position,item);
         if (await hasManagement(this.db) && (await settings(this.db,shop.id)).enabled)

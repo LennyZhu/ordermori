@@ -248,3 +248,26 @@ for(const code of ['HKD','CNY','TWD','JPY','KRW']) test('[160 A1B] '+code+' conf
     await assert.rejects(preview());
   }
 });
+
+test('batch assignment and full credit commit together, including failures after the debit',async t=>{
+  const {s,db,d,create,account,adapter}=await setup(t,'HKD',26);
+  const {shopId}=await s.listBatches();
+  const id=await s.saveBatch(shopId,{name:'Group',cutoff:null,expected_arrival:null});
+  const batch={id,revision:1};
+  await s.saveCurrencyDraft(d.requestId,1,{...currencyOrderInput(d.input,'HKD'),batch},0);
+  const before=await readBackupData(adapter,sha256);
+  db.exec("CREATE TRIGGER stop_commit BEFORE UPDATE OF created_count ON app_state BEGIN SELECT RAISE(ABORT,'stop'); END");
+  await assert.rejects(create(10000),/stop/);
+  assert.deepEqual(await readBackupData(adapter,sha256),before);
+  db.exec('DROP TRIGGER stop_commit');
+  await s.changeBatch(id,1,'close');
+  await assert.rejects(create(10000),{code:'conflict'});
+  assert.equal((await account()).balance,15000);
+  await s.changeBatch(id,2,'reopen');
+  await s.saveCurrencyDraft(d.requestId,2,{...currencyOrderInput(d.input,'HKD'),batch:{id,revision:3}},1);
+  const orderId=await create(10000);
+  assert.equal((await s.orderBatch(orderId)).batch.id,id);
+  assert.equal((await account()).balance,5000);
+  await s.assignBatch(orderId,(await s.getCurrencyOrder(orderId)).order.revision,1,{id,revision:3},null);
+  assert.equal((await account()).balance,5000);
+});

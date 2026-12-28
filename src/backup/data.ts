@@ -1,4 +1,4 @@
-import { BATCH_MIGRATION,validateBatch,type Batch } from '../data/batches.ts';
+import { ORDER_BATCH_MIGRATION,BATCH_MIGRATION,validateBatch,type Batch } from '../data/batches.ts';
 import { validVariant } from '../domain/variant.ts';
 import { LOGISTICS_MIGRATION, validLogistics, logisticsKeys } from '../data/logistics.ts';
 import { COST_MIGRATION, validateCosts } from '../data/costs.ts';
@@ -49,7 +49,8 @@ const V20_TABLES = [...V19_TABLES,'order_credit_events'] as const;
 const COST_TABLES=['order_costs','order_item_costs'] as const;
 const V22_TABLES = [...V20_TABLES,...COST_TABLES] as const;
 const V24_TABLES = [...V22_TABLES,'order_logistics'] as const;
-export const TABLES = [...V24_TABLES,'purchase_batches'] as const;
+const V25_TABLES = [...V24_TABLES,'purchase_batches'] as const;
+export const TABLES = [...V25_TABLES,'order_batches'] as const;
 export type Table = typeof TABLES[number];
 export type Row = Record<string, string | number | null>;
 export type BackupData = Record<Table, Row[]> & Partial<FinancialLedger>;
@@ -85,7 +86,7 @@ export async function checkSchema(db: DatabasePort, reference: () => Promise<{ d
   // references. Do not blanket-ignore sqlite_* or arbitrary SQL-NULL objects.
   const actual = await schemaObjects(db);
   // v17 adds one index. v18 adds two tables, three autoindexes and a lookup index.
-  const objectLimit = version >= BATCH_MIGRATION.version ? 150 : version >= LOGISTICS_MIGRATION.version ? 146 : version >= 22 ? 144 : version >= COST_MIGRATION.version ? 143 : version >= 20 ? 138 : version >= PREPAYMENT_MIGRATION.version ? 115 : version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
+  const objectLimit = version >= ORDER_BATCH_MIGRATION.version ? 153 : version >= BATCH_MIGRATION.version ? 150 : version >= LOGISTICS_MIGRATION.version ? 146 : version >= 22 ? 144 : version >= COST_MIGRATION.version ? 143 : version >= 20 ? 138 : version >= PREPAYMENT_MIGRATION.version ? 115 : version >= CUSTOMER_MIGRATION.version ? 107 : version >= REMOVAL_MIGRATION.version ? 101 : 100;
   if (actual.length > objectLimit || actual.some(o => o.sql !== null && o.sql.length > 30000)) {
     diagnose?.(schemaDiagnostic(version,'limits',[{type:'database',name:'sqlite_master',tbl_name:'',rule:'schema_limit',reason:'Schema object count or SQL length exceeds the limit.'}]));
     failBackup('備份資料庫結構不支援。');
@@ -175,6 +176,8 @@ export async function readBackupData(db: Pick<DatabasePort,'first'|'all'|'sha256
   else data.order_logistics=[];
   if(version>=BATCH_MIGRATION.version) tables.push('purchase_batches');
   else data.purchase_batches=[];
+  if(version>=ORDER_BATCH_MIGRATION.version) tables.push('order_batches');
+  else data.order_batches=[];
   for (const table of tables) {
     const count = await db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table}`);
     rows += count!.n; if (rows > LIMITS.rows) failBackup('備份記錄超出目前可安全還原的上限。');
@@ -363,6 +366,15 @@ function validateStructure(data: BackupData): BackupSummary {
     try { validateBatch(row as unknown as Batch); } catch { failBackup('備份批次資料無效。'); }
     batchIds.add(String(row.id));
   }
+  const linkedOrders=new Set<unknown>(),knownOrders=new Set(data.orders.map(o=>o.id));
+  if(!Array.isArray(data.order_batches))failBackup('備份批次資料無效。');
+  for(const row of data.order_batches){
+    exactKeys(row,['order_id','shop_id','batch_id','revision']);
+    if(row.shop_id!==shop.id || !knownOrders.has(row.order_id) || linkedOrders.has(row.order_id) ||
+      (row.batch_id!==null && (typeof row.batch_id!=='string'||!batchIds.has(row.batch_id))) ||
+      !Number.isSafeInteger(row.revision)||Number(row.revision)<1) failBackup('備份批次資料無效。');
+    linkedOrders.add(row.order_id);
+  }
   const customerIds=validateCustomers(data,shop.id);
   for (const table of PREPAYMENT_TABLES) {
     if (!Array.isArray(data[table]) || data[table].some(row=>row.shop_id!==shop.id || !customerIds.has(row.customer_id)))
@@ -428,7 +440,8 @@ function validateStructure(data: BackupData): BackupSummary {
     draftRequests.add(row.request_id);
     const draft = JSON.parse(String(row.payload));
     if (draft.version===3) {
-      const {customerId}=captureCurrencyDraft(draft,String(row.shop_id));
+      const {customerId,batch}=captureCurrencyDraft(draft,String(row.shop_id));
+      if(batch && !batchIds.has(batch.id))failBackup('備份批次資料無效。');
       if(row.is_active && customerId && !customerIds.has(customerId)) failBackup('備份的客戶資料或訂單關聯無效。');
       continue;
     }
@@ -568,7 +581,9 @@ export async function replaceData(db: DatabasePort, imported: BackupData, genera
     if(writable!.user_version<COST_MIGRATION.version && COST_TABLES.some(t=>data[t].length)) failBackup('請更新 App 後再還原。');
     if(writable!.user_version<LOGISTICS_MIGRATION.version && data.order_logistics.length) failBackup('請更新 App 後再還原。');
     if(writable!.user_version<BATCH_MIGRATION.version && data.purchase_batches.length) failBackup('請更新 App 後再還原。');
-    const replaceTables = writable!.user_version>=BATCH_MIGRATION.version ? TABLES :
+    if(writable!.user_version<ORDER_BATCH_MIGRATION.version && data.order_batches.length) failBackup('請更新 App 後再還原。');
+    const replaceTables = writable!.user_version>=ORDER_BATCH_MIGRATION.version ? TABLES :
+      writable!.user_version>=BATCH_MIGRATION.version ? V25_TABLES :
       writable!.user_version>=LOGISTICS_MIGRATION.version ? V24_TABLES :
       writable!.user_version>=COST_MIGRATION.version ? V22_TABLES : writable!.user_version>=20 ? V20_TABLES : writable!.user_version >= PREPAYMENT_MIGRATION.version ? V19_TABLES :
       writable!.user_version >= CUSTOMER_MIGRATION.version ? V18_TABLES :
