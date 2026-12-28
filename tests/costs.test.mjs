@@ -234,3 +234,75 @@ test('[UI 140] presets use Hong Kong today, leap days and year boundaries',async
   assert.deepEqual(businessRange('today','2027-01-04'),{start:'2027-01-04',end:'2027-01-04'});
   assert.deepEqual(businessRange('month','2027-01-04'),{start:'2027-01-01',end:'2027-01-04'});
 });
+
+async function batchRef(s,name='A'){
+  const {shopId}=await s.listBatches();
+  return {id:await s.saveBatch(shopId,{name,cutoff:null,expected_arrival:null}),revision:1};
+}
+
+test('[160 A7] current membership, cancellation, removal and missing costs',async t=>{
+  const f=await setup(t,26),s=f.store,a=await batchRef(s),b=await batchRef(s,'B');
+  const id=await order(f),other=await order(f);
+  await s.assignBatch(id,1,0,null,a);
+  await s.assignBatch(id,1,1,a,b);
+  assert.deepEqual((await s.getBatchBusiness(a.id)).reports,[]);
+  await s.assignBatch(other,1,0,null,b);
+  const read=async()=> (await s.getBatchBusiness(b.id)).reports[0];
+  await s.changeStatus(id,1,'mark_paid','');
+  const r=await read();
+  assert.deepEqual([r.sales,r.outstanding,r.pending,r.unpaid,r.incomplete,r.earnings],[11700,11700,1,1,1,null]);
+  assert.deepEqual(r.rows.filter(x=>x.missing).map(x=>x.id),[id]);
+  await f.costs(id,0,0);
+  assert.equal((await read()).margin,100);
+  await s.changeStatus(id,2,'fulfill','sent');
+  assert.equal((await read()).completed,1);
+  await s.changeStatus(other,1,'cancel','');
+  assert.equal((await read()).outstanding,0);
+  await s.manageCancelledOrder(other,2,'remove');
+  assert.deepEqual((await read()).rows.map(x=>x.id),[id]);
+  await assert.rejects(s.getBatchBusiness('missing'),{code:'conflict'});
+});
+
+test('[160 A7] correction, later refund and archived results preserve costs and original evidence',async t=>{
+  const f=await setup(t,26),s=f.store,b=await batchRef(s),id=await order(f);
+  await s.assignBatch(id,1,0,null,b);
+  await f.costs(id,4000,1000);
+  await s.changeStatus(id,1,'mark_paid','');
+  await s.changeStatus(id,2,'correct_payment','error');
+  const read=async()=> (await s.getBatchBusiness(b.id)).reports[0];
+  assert.equal((await read()).sales,0);
+  await s.changeStatus(id,3,'mark_paid','');
+  await s.changeBatch(b.id,1,'close');
+  assert.equal((await read()).earnings,6700);
+  f.setTime('2027-01-01T01:00:00Z');
+  await s.changeStatus(id,4,'refund','returned');
+  await s.changeStatus(id,5,'cancel','');
+  await s.changeBatch(b.id,2,'archive');
+  const before=await readBackupData(f.adapter,sha256);
+  const r=await read();
+  assert.deepEqual([r.sales,r.refund,r.refunded,r.net,r.earnings,r.margin],[11700,11700,1,0,-5000,null]);
+  assert.deepEqual(await readBackupData(f.adapter,sha256),before);
+  f.db.exec("DROP TRIGGER financial_evidence_lock_update;UPDATE financial_locks SET snapshot_hash=printf('%064d',0)");
+  const invalid=await read();
+  assert.deepEqual([invalid.excluded,invalid.sales,invalid.rows.length],[1,0,0]);
+});
+
+test('[160 A7] batch sales and direct costs never mix currencies',async t=>{
+  const f=await setup(t,26),s=f.store,b=await batchRef(s);
+  for(const code of ['HKD','CNY','TWD','JPY','KRW']){
+    const shop=await s.getShopCurrency();
+    if(code!=='HKD') await s.saveShopCurrency(shop.shopId,shop.revision,code);
+    const d=await s.openCurrencyDraft(null,b),unit=d.minorUnitDigits===0?1:100;
+    const value=currencyOrderInput({...d.input,buyer:'Buyer',items:[{id:'a',name:'A',price:'50',quantity:'3'}],
+      shipping:'custom',shippingFee:'15',discount:'5'},code);
+    const id=await s.createCurrencyOrder(d.requestId,value);
+    await f.costs(id,20*unit,10*unit);
+    await s.changeCurrencyOrderStatus(id,1,'mark_paid','');
+  }
+  const {reports}=await s.getBatchBusiness(b.id);
+  assert.equal(reports.length,5);
+  for(const r of reports){
+    const unit=['HKD','CNY','TWD'].includes(r.currency)?100:1;
+    assert.deepEqual([r.settled,r.sales,r.earnings],[1,160*unit,90*unit]);
+  }
+});

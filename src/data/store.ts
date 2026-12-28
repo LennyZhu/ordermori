@@ -7,7 +7,7 @@ import { hongKongDay } from '../domain/businessDates.ts';
 import { LOGISTICS_MIGRATION, emptyLogistics, validLogistics, hasLogistics } from './logistics.ts';
 import type { LogisticsFields } from './logistics.ts';
 import type { BusinessRange } from '../domain/businessDates.ts';
-import { COST_MIGRATION, overview, readCosts, writeCosts } from './costs.ts';
+import { COST_MIGRATION, batchBusiness, overview, readCosts, writeCosts } from './costs.ts';
 import type { CostInput } from './costs.ts';
 import { CREDIT_MIGRATION, creditError, postCredit, readCredit, repairPreviewCreditSchema } from './orderCredit.ts';
 import type { Credit } from './orderCredit.ts';
@@ -1262,6 +1262,9 @@ export class OrderStore {
         throw new DomainError('locked','已取消的未付款訂單成本只供查閱。');
       return writeCosts(this.db,order,input,this.now());
     });
+  }
+  async getBatchBusiness(id:string) {
+    return this.enqueue(()=>this.atomic(async()=>batchBusiness(this.db,(await this.state()).active_shop_id,id)));
   }
   async getBusinessOverview(currency:CurrencyCode,range:BusinessRange|string) {
     return this.enqueue(()=>this.atomic(async()=>overview(this.db,(await this.state()).active_shop_id,currency,range,this.now())));

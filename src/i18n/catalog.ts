@@ -1,5 +1,13 @@
 // Canonical interface messages. Customer-entered text and PNG content never pass through this catalog.
 export const catalog = [
+  {"id":"batchBusiness","zh":"批次經營統計","en":"Batch overview"},
+  {"id":"batchBusinessButton","zh":"經營統計","en":"Overview"},
+  {"id":"batchBusinessInfo","zh":"按目前所屬批次及貨幣統計，不限日期。銷售額包含已退款訂單，退款只扣一次，保留實際成本。待收金額已扣除預付款，不計入銷售額。未付款取消及已移除訂單不計。","en":"All dates, grouped by current batch and currency. Sales include refunded orders. Refunds are deducted once and costs retained. Outstanding balances exclude applied prepayments and do not count as sales. Removed and cancelled unpaid orders are excluded."},
+  {"id":"batchBusinessEmpty","zh":"此批次暫無可統計的訂單。","en":"No eligible orders in this batch yet."},
+  {"id":"batchBusinessDue","zh":"待收金額","en":"Outstanding"},
+  {"id":"batchBusinessCount","zh":"共 %{v0} 張 · 已結清 %{v1} 張（含退款 %{v2} 張）","en":"Orders: %{v0} · Settled: %{v1} (incl. %{v2} refunded)"},
+  {"id":"batchBusinessStatus","zh":"待付款 %{v0} · 待履約 %{v1} · 已完成 %{v2}","en":"Unpaid: %{v0} · Awaiting fulfilment: %{v1} · Completed: %{v2}"},
+  {"id":"batchBusinessFilter","zh":"篩選相關訂單","en":"Filter related orders"},
   {"id":"readyOrders","zh":"可發貨／交付","en":"Ready to fulfil"},
   {"id":"readyOrdersHint","zh":"已付款、全部到貨，尚未寄出或面交。","en":"Paid in full, all items arrived, awaiting shipment or pickup."},
   {"id":"readyShip","zh":"可發貨","en":"Ready to ship"},

@@ -160,8 +160,16 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
             </Pressable>
           </View>)}
         </View>
-        {!editing && batch && <ActionButton title={tr('採購匯總')} icon="list-outline" disabled={busy}
-          onPress={()=>{close();router.push({pathname:'/procurement',params:{id:batch.id}});}}/>}
+        {!editing && batch && <View style={e.rowWrap}>
+          <View style={{flexGrow:1,flexBasis:136}}>
+            <ActionButton title={tr('採購匯總')} icon="list-outline" disabled={busy}
+              onPress={()=>{close();router.push({pathname:'/procurement',params:{id:batch.id}});}}/>
+          </View>
+          <View style={{flexGrow:1,flexBasis:136}}>
+            <ActionButton title={tr('經營統計')} icon="bar-chart-outline" secondary disabled={busy}
+              onPress={()=>{close();router.push({pathname:'/batch-business',params:{id:batch.id}});}}/>
+          </View>
+        </View>}
         {editing && field && <BatchCalendar key={field} field={field} value={dates[field]} today={today}
           select={day=>{setDates({...dates,[field]:day});setField(undefined);setError('');}}/>}
         {editing && <Text style={invalid?e.error:e.caption}>{invalid?tr('預計到貨日期不能早於截單日期。'):tr('日期選填。截單當日仍可接單，以香港時間為準。')}</Text>}

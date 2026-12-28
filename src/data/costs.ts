@@ -2,10 +2,12 @@ import { itemLabel } from '../domain/variant.ts';
 import { DomainError, financialState } from '../domain/model.ts';
 import type { Order, History, OrderItem } from '../domain/model.ts';
 import { currencyContext } from '../domain/currencyOrder.ts';
-import { isSupportedCurrency } from '../domain/staged/currency.ts';
+import { isSupportedCurrency, SUPPORTED_CURRENCIES } from '../domain/staged/currency.ts';
 import type { CurrencyCode } from '../domain/staged/currency.ts';
 import { type BusinessRange, hongKongDay, validBusinessRange } from '../domain/businessDates.ts';
 import { validQuotaPeriod } from '../domain/quota.ts';
+import { batchConflict } from './batches.ts';
+import { verifiedOrderData } from './readyOrders.ts';
 import { visibleOrder } from './cancelledOrders.ts';
 import type { DatabasePort } from './store.ts';
 
@@ -190,4 +192,61 @@ export async function overview(db:DatabasePort,shop:string,currency:CurrencyCode
     rows.push({id:o.id,number:o.order_number,buyer:o.buyer_identifier,...line});
   }
   return {currency,month:typeof range==='string'?range:undefined,range:typeof range==='string'?undefined:range,settled,incomplete,excluded,rows,...profit(sales,refund,goods,freight)};
+}
+
+type BatchBusinessRow={
+  id:string;number:string;buyer:string;status:'unpaid'|'pending'|'completed'|'refunded';
+  due:number;earnings:number|null;missing:boolean;
+};
+
+// Lifetime results follow current batch membership. A refund stays in the
+// original sale's batch, even if the refunded order was subsequently cancelled.
+export async function batchBusiness(db:DatabasePort,shop:string,id:string){
+  const batch=await db.first<{name:string}>('SELECT name FROM purchase_batches WHERE shop_id=? AND id=?',[shop,id]);
+  if(!batch)batchConflict();
+  const orders=await db.all<Order>(`SELECT orders.* FROM order_batches b
+    JOIN orders ON orders.id=b.order_id AND orders.shop_id=b.shop_id
+    WHERE b.shop_id=? AND b.batch_id=? AND ${visibleOrder('orders.id')}
+      AND (orders.order_status='active' OR orders.payment_status='refunded')
+    ORDER BY orders.created_at DESC,orders.order_number DESC`,[shop,id]);
+  const verified=await verifiedOrderData(db,orders);
+  const keys=[JSON.stringify(Array.from(verified.keys()))];
+  const index=indexCosts(
+    await db.all<CostRow>('SELECT * FROM order_costs WHERE order_id IN (SELECT value FROM json_each(?))',keys),
+    await db.all<ItemCost>('SELECT * FROM order_item_costs WHERE order_id IN (SELECT value FROM json_each(?))',keys));
+  const reports=[];
+  for(const currency of SUPPORTED_CURRENCIES){
+    const members=orders.filter(o=>o.currency===currency);
+    if(!members.length)continue;
+    const rows:BatchBusinessRow[]=[];
+    let sales=0,refund=0,goods:Minor=0,freight:Minor=0,settled=0,incomplete=0,excluded=0;
+    let outstanding=0,unpaid=0,pending=0,completed=0,refunded=0;
+    for(const order of members){
+      const evidence=verified.get(order.id);
+      if(!evidence?.items.length){excluded++;continue;}
+      const identity={id:order.id,number:order.order_number,buyer:order.buyer_identifier};
+      if(order.payment_status==='unpaid'){
+        const due=amount(order.total_cents-evidence.prepaid);
+        outstanding=checked(outstanding+due);
+        unpaid++;
+        rows.push({...identity,status:'unpaid',due,earnings:null,missing:false});
+        continue;
+      }
+      const line=breakdown(order,evidence.items,index);
+      const status:'refunded'|'pending'|'completed'=order.payment_status==='refunded'?'refunded':order.fulfillment_status==='pending'?'pending':'completed';
+      if(status==='refunded')refunded++;
+      else if(status==='pending')pending++;
+      else completed++;
+      settled++;
+      sales=checked(sales+line.sales);
+      refund=checked(refund+line.refund);
+      goods=goods===null||line.goods===null?null:checked(goods+line.goods);
+      freight=freight===null||line.freight===null?null:checked(freight+line.freight);
+      if(line.earnings===null)incomplete++;
+      rows.push({...identity,status,due:0,earnings:line.earnings,missing:line.earnings===null});
+    }
+    reports.push({currency,rows,unpaid,outstanding,pending,completed,refunded,settled,incomplete,excluded,
+      ...profit(sales,refund,goods,freight)});
+  }
+  return {id,name:batch.name,reports};
 }

@@ -1229,3 +1229,33 @@ test('ready chip combines with search and arrival filters, shows pickup or shipp
   changes.version++;await refresh();
   assert.equal(button(header(),'Ready to fulfil').props.accessibilityState.selected,false);
 });
+
+test('[160 A7] batch overview filters, navigates and switches currency without mixing rows',async()=>{
+  await translations('zh-HK');
+  const report={currency:'HKD',sales:200,refund:0,net:200,unpaid:1,pending:1,completed:0,refunded:0,outstanding:100,
+    goods:null,freight:0,earnings:null,margin:null,incomplete:1,settled:1,excluded:0,
+    rows:[{id:'missing',status:'pending',missing:true,earnings:null},{id:'due',status:'unpaid',due:100}]};
+  const store={getBatchBusiness:async id=>({id,name:'A',reports:[report,{...report,currency:'JPY',excluded:1,rows:[]}]})};
+  const alerts=[],screen=ui({alerts,store,orderId:'a',changes:{version:0}});
+  const render=screen.mount(screen.load('app/batch-business.tsx').default);
+  const list=()=>find(render(),n=>n.type==='FlatList').props;
+  const header=()=>list().ListHeaderComponent;
+  render();await settle();
+  assert.equal(list().data.length,2);
+  title(header(),'全部').props.onPress();
+  alerts.pop()[1](1);
+  assert.deepEqual(list().data.map(x=>x.id),['due']);
+  button(header(),'1 張訂單待補成本').props.onPress();
+  assert.deepEqual(list().data.map(x=>x.id),['missing']);
+  list().renderItem({item:list().data[0]}).props.onPress();
+  assert.equal(screen.paths[0].params.id,'missing');
+  title(header(),'HKD').props.onPress();
+  alerts.pop()[1](1);
+  assert.equal(list().data.length,0);
+  assert.match(content(header()),/未納入統計/);
+  await i18n.language.select('en');
+  title(header(),'JPY').props.onPress();
+  alerts.pop()[1](0);
+  assert.match(content(header()),/Settled: 1/);
+  assert.equal(list().data.length,2);
+});

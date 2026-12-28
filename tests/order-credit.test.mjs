@@ -289,3 +289,22 @@ for(const currency of ['HKD','CNY','TWD','JPY','KRW']) test('ready orders respec
     assert.equal((await account()).balance,150*unit);
   }
 });
+
+for(const applied of [40,100]) test('[160 A7] batch credit '+applied+' counts sale and refund exactly once',async t=>{
+  const {s,c,unit,create,change,account}=await setup(t,'HKD',26);
+  const batch=await s.saveBatch(c.shop_id,{name:'A',cutoff:null,expected_arrival:null});
+  const id=await create(applied*unit);
+  await s.assignBatch(id,(await s.getCurrencyOrder(id)).order.revision,0,null,{id:batch,revision:1});
+  const read=async()=> (await s.getBatchBusiness(batch)).reports[0];
+  if(applied<100){
+    const partial=await read();
+    assert.deepEqual([partial.sales,partial.outstanding,partial.incomplete],[0,60*unit,0]);
+    await change(id,'mark_paid');
+  }
+  const paid=await read();
+  assert.deepEqual([paid.sales,paid.outstanding,paid.settled],[100*unit,0,1]);
+  await change(id,'refund');
+  const balance=await account(),r=await read();
+  assert.deepEqual([r.refund,r.net,r.excluded],[100*unit,0,0]);
+  assert.deepEqual(await account(),balance);
+});
