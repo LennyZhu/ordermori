@@ -124,7 +124,7 @@ export default function OrdersScreen() {
     {data && !loading && !error && <FirstLook />}
     <FlatList data={visibleOrders} keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled"
       contentContainerStyle={[e.content, { flexGrow: 1, gap: 0 }]}
-      ListHeaderComponent={<View style={{ gap: 16, marginBottom: 10 }}>
+      ListHeaderComponent={<View style={{ gap: 12, marginBottom: 10 }}>
         <View style={[h.header, expandedHeader && h.expandedHeader]}>
           <View style={[h.identity, expandedHeader && h.expandedIdentity]}>
             <Text accessibilityRole="header" style={e.pageTitle} numberOfLines={expandedHeader ? undefined : 2} ellipsizeMode="tail">
@@ -165,8 +165,8 @@ export default function OrdersScreen() {
             <Text style={[e.actionText, { color: filter === value ? color.surface : color.muted }]}>{filterLabel(value)}</Text>
           </Pressable>)}
         </ScrollView>
-        {drafts.length>0 && <Pressable accessibilityRole="button" onPress={() => setDraftsOpen(true)} style={({ pressed }) => [h.draft, pressed && e.pressed]}>
-          <Ionicons name="document-text-outline" size={19} color={color.ink} /><View style={{ flex: 1 }}><Text style={e.fieldLabel}>{tr`草稿（${drafts.length}）`}</Text><Text style={e.caption}>{tr`已暫存 · 不佔 Free 額度`}</Text></View><Ionicons name="chevron-forward" size={15} color={color.muted} />
+        {drafts.length>0 && <Pressable accessibilityRole="button" onPress={() => setDraftsOpen(true)} style={({ pressed }) => [h.draft,{minHeight:44,paddingVertical:8},pressed && e.pressed]}>
+          <Ionicons name="document-text-outline" size={19} color={color.ink} /><View style={[e.rowWrap,{flex:1,rowGap:2,justifyContent:'space-between'}]}><Text style={e.fieldLabel}>{tr`草稿（${drafts.length}）`}</Text><Text style={e.caption}>{tr`已暫存 · 不佔 Free 額度`}</Text></View><Ionicons name="chevron-forward" size={15} color={color.muted} />
         </Pressable>}
         {!!summaryError && <ErrorNotice message={trMessage(summaryError)} retry={()=>setRetry(v=>v+1)} />}
         {!!error && <ErrorNotice message={trMessage(error) + (data ? tr(" 以下可能為上次讀取的資料。") : '')} retry={() => setRetry((v) => v + 1)} />}
@@ -183,10 +183,13 @@ export default function OrdersScreen() {
           borderBottomLeftRadius: index === visibleOrders.length - 1 ? 14 : 0, borderBottomRightRadius: index === visibleOrders.length - 1 ? 14 : 0 }]}>
         <View style={[e.row, { alignItems: 'flex-start' }]}><Text style={[e.body, { flex: 1, minWidth: 0, fontWeight: '500' }]}>{item.buyer_identifier}</Text>
           <Text style={[e.numeric, { fontSize: 16, fontWeight: '600', maxWidth: '50%' }]}>{orderMoney(item.total_cents,item.currency)}</Text></View>
-        <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}{item.batch_name?" · "+item.batch_name:""}</Text><OrderStates order={item} compact />
-        {summaries?.has(item.id) && <Text style={[e.caption,!!summaries.get(item.id)?.out_of_stock && {color:color.error}]}>
-          {readyOnly && <Text style={{color:color.green}}>{readyLabel(item.shipping_method)} · </Text>}{progress(summaries.get(item.id))}
-        </Text>}
+        <Text style={[e.caption, { fontSize: 12 }]}>{item.order_number} · {dateText(item.created_at)}{item.batch_name?" · "+item.batch_name:""}</Text>
+        <View style={[e.rowWrap,{justifyContent:'space-between',rowGap:4}]}>
+          <OrderStates order={item} compact />
+          {summaries?.has(item.id) && <Text style={[e.caption,!!summaries.get(item.id)?.out_of_stock && {color:color.error}]}>
+            {readyOnly && <Text style={{color:color.green}}>{readyLabel(item.shipping_method)} · </Text>}{progress(summaries.get(item.id))}
+          </Text>}
+        </View>
       </Pressable>}
       ItemSeparatorComponent={() => <View style={{ backgroundColor: color.surface, paddingHorizontal: 14 }}><View style={e.divider} /></View>}
       ListEmptyComponent={loading || (checking && !summaryError && !error) ? <View style={h.empty}><ActivityIndicator color={color.ink} /><Text style={e.caption}>{tr`正在讀取訂單…`}</Text></View> : error || (readyOnly && summaryError) ? <View /> : <View style={h.empty}>
@@ -229,7 +232,7 @@ const h = StyleSheet.create({
   expandedIdentity: { flex: 0 },
   primaryAction: { flexShrink: 0, alignSelf: 'flex-start', maxWidth: '100%' },
   expandedAction: { alignSelf: 'flex-end' },
-  metric: { flex: 1, minWidth: 0, minHeight: 72, padding: 14, borderRadius: 12, backgroundColor: color.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  metric: { flex: 1, minWidth: 0, minHeight: 60, padding: 12, borderRadius: 12, backgroundColor: color.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   expandedMetric: { flexDirection: 'column', alignItems: 'flex-start' },
   metricValue: { fontSize: 25, lineHeight: 33, fontWeight: '600', color: color.ink, fontVariant: ['tabular-nums'], flexShrink: 1 },
   arrivalFilter: {flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,minHeight:44,maxWidth:'48%',paddingHorizontal:10,paddingVertical:6,borderRadius:10,backgroundColor:color.surface},

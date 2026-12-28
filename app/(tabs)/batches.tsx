@@ -54,7 +54,7 @@ export default function Batches(){
             onPress={()=>{if(data){Keyboard.dismiss();setSheet({shopId:data.shopId});}}}/>
         </View>
         {!!data?.rows.length && <>
-          <CompactField placeholder={tr('搜尋批次名稱')} accessibilityLabel={tr('搜尋批次名稱')} value={query}
+          <CompactField placeholder={tr('搜尋批次名稱')} accessibilityLabel={tr('搜尋批次名稱')} value={query} clearButtonMode="while-editing"
             autoCorrect={false} onChangeText={setQuery} leading={<Ionicons name="search-outline" size={18} color={color.muted}/>}/>
           <View style={[e.rowWrap,{gap:6}]}>
             {(['active','open','closed','archived'] as const).map(key=>
@@ -179,7 +179,7 @@ function BatchSheet({batch,shopId,today,close,saved}:{batch?:Batch;shopId:string
           {tools.filter(tool=>!tool.arrivals || tracking).map((tool,index)=><View key={tool.icon}>
             {index>0 && <View style={e.divider}/>}
             <Pressable accessibilityRole="button" disabled={busy} accessibilityState={{disabled:busy}}
-              style={({pressed})=>[e.row,{minHeight:48,paddingVertical:9},pressed&&e.pressed]}
+              style={({pressed})=>[e.menuRow,pressed&&e.pressed]}
               onPress={()=>{
                 close();
                 router.push({pathname:tool.pathname,params:{id:batch.id,...(tool.arrivals?{mode:'arrivals'}:{})}});

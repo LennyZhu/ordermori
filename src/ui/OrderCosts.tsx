@@ -108,6 +108,7 @@ export function OrderCosts({order,valid,items}:{order:CurrencyOrder;valid:boolea
   return <View style={{gap:6}}>
     <SectionHeading title={tr('成本及利潤')} right={valid&&!cancelled?
       <TextAction icon="create-outline" title={empty?tr('記錄成本'):tr('編輯成本')} onPress={()=>setEditing(data)}/>:undefined}/>
+    {empty && !data.refund && !cancelled ? <Text style={e.caption}>{tr('尚未記錄成本')}</Text> :
     <View style={[e.surface,{paddingLeft:14,paddingRight:6,paddingVertical:3}]}>
       <View style={{minHeight:tokens.touch,justifyContent:'center',paddingRight:8,paddingVertical:6,gap:6}}>
         {data.refund>0 && <AmountRow label={tr('退款額')} value={money(data.refund)}/>}
@@ -136,7 +137,7 @@ export function OrderCosts({order,valid,items}:{order:CurrencyOrder;valid:boolea
           <AmountRow label={tr('實際運費成本')} value={money(data.freight)}/>
         </View>}
       </>}
-    </View>
+    </View>}
     {editing && <CostEditor data={editing} items={items} close={()=>{setEditing(null);setRetry(n=>n+1);}}/>}
   </View>;
 }

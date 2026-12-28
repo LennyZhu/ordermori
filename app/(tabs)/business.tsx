@@ -78,15 +78,18 @@ export default function Business() {
               <View style={{flexGrow:1,maxWidth:'100%'}}><Text style={e.caption}>{tr('訂單利潤')}</Text>
                 <Text style={[e.pageTitle,data.earnings!==null&&data.earnings>0&&{color:color.green}]}>{money(data.earnings)}</Text></View>
             </View>
-            <Text style={e.sectionTitle}>{tr`已結清 ${data.settled} 張`}</Text>
+            <View style={e.divider}/>
+            <View style={[e.rowWrap,{justifyContent:'space-between',rowGap:0}]}>
+              <Text style={e.sectionTitle}>{tr`已結清 ${data.settled} 張`}</Text>
+              <TextAction title={tr('收支明細')} icon={expanded?'chevron-up':'chevron-down'} onPress={()=>setExpanded(v=>!v)}/>
+            </View>
             {!!data.incomplete && <Pressable accessibilityRole="button" accessibilityState={{selected:onlyMissing}}
               style={[e.row,{minHeight:44}]} onPress={()=>setMissing(v=>!v)}>
               <Text style={[e.actionText,{flex:1,color:color.amber}]}>{tr`${data.incomplete} 張訂單待補成本`}</Text>
               <Ionicons name={onlyMissing?'close-circle-outline':'chevron-forward'} color={color.amber} size={18}/>
             </Pressable>}
-            <View style={e.divider}/>
-            <TextAction title={tr('收支明細')} icon={expanded?'chevron-up':'chevron-down'} onPress={()=>setExpanded(v=>!v)}/>
             {expanded && <>
+              <View style={e.divider}/>
               {data.earnings!==null && data.earnings>0 && data.net>data.earnings && !data.excluded && <View style={{gap:4}}>
                 <View style={{flexDirection:'row',height:7,borderRadius:4,overflow:'hidden'}}>
                   <View style={{flex:(data.net-data.earnings)/data.net,backgroundColor:color.line}}/>

@@ -56,6 +56,7 @@ export default function OrderDetailScreen() {
   const [data, setData] = useState<CurrencyOrderDetail | null>(null);
   const management = useArrivalControls(id,data?.order,data?.financialState === 'inconsistent');
   const [error, setError] = useState(''); const [retry, setRetry] = useState(0);
+  const [historyId,setHistoryId]=useState<string|null>(null);
   const [pending, setPending] = useState<{ action: DetailAction; order: CurrencyOrder } | null>(null);
   const [productSeed,setProductSeed] = useState<OrderProductSeed | null>(null),[catalogMessage,setCatalogMessage] = useState('');
   const [reason, setReason] = useState(''); const [operationError, setOperationError] = useState('');
@@ -89,6 +90,7 @@ export default function OrderDetailScreen() {
   }
   if (!data || data.order.id!==id) return error ? <View style={s.content}><ErrorNotice message={trMessage(error)} retry={() => setRetry((v) => v + 1)} /><Button secondary title={tr("返回訂單")} onPress={() => router.replace('/')} /></View> : <Loading />;
   const order = data.order;
+  const showHistory=historyId===id;
   const canEdit = editable(order, data.financialState);
   const inconsistent = data.financialState === 'inconsistent';
   const actions = inconsistent ? [] : availableActions(order);
@@ -119,7 +121,7 @@ export default function OrderDetailScreen() {
           <View style={{ gap: 2, maxWidth: '100%' }}><Text style={e.caption}>{order.prepaid_minor?tr('訂單總額'):tr`應付總額`}</Text><Text style={[e.numeric, d.summaryAmount]}>{orderMoney(order.total_cents,order.currency)}</Text></View>
         </View>
         <View style={[e.rowWrap,{justifyContent:'space-between'}]}>
-          <OrderStates order={order} />
+          <OrderStates order={order} compact />
           {!inconsistent && management.evidenceValid && !error &&
             <TextAction title={tr('複製訂單')} icon="copy-outline" disabled={busy} onPress={()=>copyOrder(order.revision)} />}
         </View>
@@ -130,7 +132,7 @@ export default function OrderDetailScreen() {
         </View>}
       </View>
       <View style={e.surface}>
-        <View style={[e.inset, { paddingBottom: 4 }]}><SectionHeading title={tr`商品明細 · ${data.items.length}`} /><Text style={e.caption}>{tr`點按星號，將本單商品另存為常用商品。`}</Text>{!!catalogMessage && <Text accessibilityLiveRegion="polite" style={e.caption}>{trMessage(catalogMessage)}</Text>}{management.header}</View>
+        <View style={[e.inset, { paddingBottom: 4 }]}><SectionHeading title={tr`商品明細 · ${data.items.length}`} />{!!catalogMessage && <Text accessibilityLiveRegion="polite" style={e.caption}>{trMessage(catalogMessage)}</Text>}{management.header}</View>
         {data.items.map((item, index) => {
           const name = <Text style={[e.body,management.enabled && d.itemName]}>{itemLabel(item.name_snapshot,item.variant_snapshot)}</Text>;
           const unit = <Text style={e.caption}>{orderMoney(item.unit_price_cents,order.currency)} × {item.quantity}</Text>;
@@ -150,10 +152,13 @@ export default function OrderDetailScreen() {
         })}
         <View style={e.divider} />
         <View style={[e.inset, { gap: 8 }]}>
-          <AmountRow label={tr("商品小計")} value={orderMoney(order.subtotal_cents,order.currency)} />
-          <AmountRow label={tr("固定折扣")} value={`−${orderMoney(order.discount_cents,order.currency)}`} />
-          <AmountRow label={tr("商家運費")} value={orderMoney(order.shipping_cents,order.currency)} />
-          <View style={[e.divider, { marginVertical: 4 }]} /><AmountRow label={order.prepaid_minor?tr('訂單總額'):tr("應付總額")} value={orderMoney(order.total_cents,order.currency)} total />
+          {(order.discount_cents>0 || order.shipping_cents>0) && <>
+            <AmountRow label={tr("商品小計")} value={orderMoney(order.subtotal_cents,order.currency)} />
+            {order.discount_cents>0 && <AmountRow label={tr("固定折扣")} value={`−${orderMoney(order.discount_cents,order.currency)}`} />}
+            {order.shipping_cents>0 && <AmountRow label={tr("商家運費")} value={orderMoney(order.shipping_cents,order.currency)} />}
+            <View style={[e.divider, { marginVertical: 4 }]} />
+          </>}
+          <AmountRow label={order.prepaid_minor?tr('訂單總額'):tr("應付總額")} value={orderMoney(order.total_cents,order.currency)} total />
           {!!order.prepaid_minor && <>
             <AmountRow label={order.order_status==='cancelled'||order.payment_status==='refunded'?tr('訂單返還預付款'):tr('預付款抵扣')} value={orderMoney(order.prepaid_minor,order.currency)} />
             {order.payment_status==='refunded'||order.order_status==='active' ?
@@ -200,8 +205,16 @@ export default function OrderDetailScreen() {
           </View>)}
         </View>}
       </View>}
-      <View style={{ gap: 14 }}><SectionHeading title={tr("狀態紀錄")} />
-        {data.history.map((event, index) => <View key={event.id} style={[e.row, { alignItems: 'stretch' }]}>
+      <View style={{ gap: 14 }}>
+        <Pressable accessibilityRole="button" accessibilityState={{expanded:showHistory}}
+          onPress={()=>setHistoryId(showHistory?null:id)}
+          style={({pressed})=>[e.row,{minHeight:44},pressed&&e.pressed]}>
+          <Ionicons name="time-outline" size={18} color={color.muted} accessible={false}/>
+          <Text style={[e.sectionTitle,{flex:1}]}>{tr("狀態紀錄")}</Text>
+          <Text style={e.caption}>{data.history.length}</Text>
+          <Ionicons name={showHistory?'chevron-up':'chevron-down'} size={17} color={color.muted} accessible={false}/>
+        </Pressable>
+        {showHistory && data.history.map((event, index) => <View key={event.id} style={[e.row, { alignItems: 'stretch' }]}>
           <View style={d.timelineRail}><View style={d.timelineDot} />{index < data.history.length - 1 && <View style={d.timelineLine} />}</View>
           <View style={{ flex: 1, gap: 3, paddingBottom: index < data.history.length - 1 ? 4 : 0 }}>
             <Text style={e.fieldLabel}>{event.axis === 'order' ? tr("訂單") : event.axis === 'payment' ? tr("付款") : tr("履約")}：{tr(statusText[event.from_value] ?? event.from_value)} → {tr(statusText[event.to_value] ?? event.to_value)}</Text>

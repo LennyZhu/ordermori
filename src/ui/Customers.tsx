@@ -68,7 +68,7 @@ export function CustomerDirectory({select,close,initialName}:{select?:(row:Custo
       {!close && <View style={e.rowWrap}><Text accessibilityRole="header" style={[e.pageTitle,{flexGrow:1}]}>{tr('客戶')}</Text>
         <ActionButton title={tr('新增客戶')} icon="add" onPress={()=>setAdding(true)}/></View>}
       <CompactField accessibilityLabel={tr('搜尋客戶')} placeholder={tr('搜尋姓名、聯絡資料或備註')} value={search}
-        onChangeText={setSearch} autoCorrect={false} leading={<Ionicons name="search-outline" size={18} color={color.muted}/>}/>
+        onChangeText={setSearch} clearButtonMode="while-editing" autoCorrect={false} leading={<Ionicons name="search-outline" size={18} color={color.muted}/>} />
       {(close||!!search.trim()) && <View style={e.row}><Text style={[e.caption,{flex:1}]}>{rows && tr`${rows.length} 位客戶`}</Text>
         {close && <TextAction title={tr('新增客戶')} icon="person-add-outline" onPress={()=>setAdding(true)}/>}</View>}
       {!!error && <ErrorNotice message={trMessage(error)} retry={()=>setRetry(v=>v+1)}/>}
@@ -82,8 +82,9 @@ export function CustomerDirectory({select,close,initialName}:{select?:(row:Custo
         {!!item.contact && <Text style={e.caption} numberOfLines={2}>{item.contact}</Text>}
         {!select && <Text style={e.caption}>{tr`${stats?.count??0} 張訂單`}</Text>}</View>
       {!select && <View style={{maxWidth:'52%',alignItems:'flex-end'}}>
-        <Text style={e.caption}>{tr('可用預付款')}</Text>
-        {stats?.balances.length?stats.balances.map(b=><Text key={b.currency} style={e.numeric}>{orderMoney(b.balance,b.currency)}</Text>):<Text style={e.caption}>{tr('暫無結餘')}</Text>}
+        {stats?.balances.length?<><Text style={e.caption}>{tr('可用預付款')}</Text>
+          {stats.balances.map(b=><Text key={b.currency} style={e.numeric}>{orderMoney(b.balance,b.currency)}</Text>)}
+        </>:<Text style={e.caption}>{tr('暫無結餘')}</Text>}
       </View>}
       <Ionicons name="chevron-forward" size={16} color={color.muted}/>
     </Pressable>;}}/>;

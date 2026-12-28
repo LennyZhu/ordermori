@@ -1335,3 +1335,53 @@ test('[160 A8] arrival controls preview, copy and share only the reviewed text, 
   assert.equal(screen.opened.length,2);
   assert.doesNotMatch(content(render()),/All your items have arrived/);
 });
+
+test('[160 A9] empty optional fields open on demand, populated drafts and errors stay visible',async()=>{
+  await translations('zh-HK');
+  const screen=ui(),{OptionalOrderField}=screen.load('src/ui/editorial.tsx');
+  const props={title:'訂單備註（選填）',icon:'document-text-outline',value:'',disabled:false,
+    children:focus=>React.createElement('TextInput',{autoFocus:focus})};
+  const input=tree=>find(tree,n=>n.type==='TextInput');
+  const render=screen.mount(OptionalOrderField,props);
+  assert.equal(input(render()),undefined);
+  const toggle=()=>button(render(),props.title);
+  assert.equal(toggle().props.accessibilityState.expanded,false);
+  toggle().props.onPress();
+  assert.equal(input(render()).props.autoFocus,true);
+  toggle().props.onPress();
+  assert.equal(input(render()),undefined);
+  for(const saved of [{value:'Important'},{value:'0.00'},{error:'Invalid'}]){
+    const tree=screen.mount(OptionalOrderField,{...props,...saved})();
+    assert.equal(input(tree).props.autoFocus,false);
+    assert.equal(button(tree,props.title),undefined);
+  }
+});
+
+test('[160 A9] detail hides redundant zero rows, keeps billed amounts and expands real history',async t=>{
+  const f=await fixture(),s=f.store;
+  t.after(()=>f.db.close());
+  await translations('zh-HK');
+  async function detail(options){
+    const id=await order(f,options);
+    const screen=ui({store:s,orderId:id,changes:{version:0}});
+    const render=screen.mount(screen.load('app/order/[id].tsx').default);
+    render();await s.getShopArrivalSettings();await settle();
+    return render;
+  }
+  const row=(render,label)=>find(render(),n=>n.props.label===label);
+  const simple=await detail({shipping:'included'});
+  assert.equal(row(simple,'應付總額').props.value,'HK$117.00');
+  for(const label of ['固定折扣','商家運費','商品小計'])assert.equal(row(simple,label),undefined);
+  const adjusted=await detail({shipping:'custom',discount:'5'});
+  assert.equal(row(adjusted,'固定折扣').props.value,'−HK$5.00');
+  assert.equal(row(adjusted,'商家運費').props.value,'HK$20.00');
+  assert.equal(row(adjusted,'應付總額').props.value,'HK$132.00');
+  assert.doesNotMatch(content(adjusted()),/→/);
+  button(adjusted(),'狀態紀錄').props.onPress();
+  assert.match(content(adjusted()),/→/);
+  await i18n.language.select('en');
+  const history=button(adjusted(),'Status history');
+  assert.equal(history.props.accessibilityState.expanded,true);
+  history.props.onPress();
+  assert.doesNotMatch(content(adjusted()),/→/);
+});

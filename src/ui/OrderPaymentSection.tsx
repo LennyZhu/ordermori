@@ -57,8 +57,18 @@ export function OrderPaymentSection({ value: selectedValue, onChange, readOnly =
       ]);
     } else apply();
   }
+  const currencyWarning=currency!=='HKD' && <Text style={e.caption}>{tr('請自行核對收款服務、帳戶、金額及幣種。App 不會驗證服務支援或到帳。')}</Text>;
+  if(readOnly && !selectedValue && !error){
+    return <View style={{gap:6}}>
+      <View style={e.row}>
+        <Ionicons name="wallet-outline" size={18} color={color.muted} accessible={false}/>
+        <Text style={[e.caption,{flex:1}]}>{tr("未指定收款方式")}</Text>
+      </View>
+      {currencyWarning}
+    </View>;
+  }
   return <View style={{ gap: 8 }}><SectionHeading title={readOnly ? tr("收款資料快照") : tr("本次收款方式")} icon="wallet-outline" />
-    {currency!=='HKD' && <Text style={e.caption}>{tr('請自行核對收款服務、帳戶、金額及幣種。App 不會驗證服務支援或到帳。')}</Text>}
+    {currencyWarning}
     {!!error && <ErrorNotice message={trMessage(error)} retry={() => setRetry((v) => v + 1)} />}
     {readOnly && selectedValue?.kind === 'payment_link' ? <PaymentLinkDetails key={selectedValue.paymentUrl} payment={selectedValue} /> : readOnly ? <View style={[e.surface, e.inset]}>
       <Text style={e.fieldLabel}>{value ? tr(paymentName[value.kind]) : tr("未指定收款方式")}</Text>

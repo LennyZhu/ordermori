@@ -78,18 +78,29 @@ export default function ShopScreen() {
             <Text style={[e.caption, { color: color.green }]}>{tr`店舖資料已儲存在此 iPhone。`}</Text></View>}
         </View>
         {!!error && <ErrorNotice message={trMessage(error)} retry={save} />}
-        <View style={{ gap: 8 }}><SectionHeading title={tr("收款資料")} />
+        <View style={[e.surface,{paddingHorizontal:14}]}>
           <Pressable accessibilityRole="button" accessibilityLabel={tr("管理收款方式及官方二維碼")} onPress={() => router.push('/shop/payments')}
-            style={({ pressed }) => [e.surface, e.inset, e.row, pressed && e.pressed]}>
-            <Ionicons name="wallet-outline" size={21} color={color.ink} /><View style={{ flex: 1, minWidth: 0, gap: 3 }}><Text style={e.fieldLabel}>{tr`收款方式與官方二維碼`}</Text><Text style={e.caption}>{tr('FPS、PayMe、AlipayHK、WeChat Pay HK、銀行轉帳及付款連結')}</Text></View><Ionicons name="chevron-forward" size={16} color={color.muted} />
+            style={({pressed})=>[e.menuRow,pressed&&e.pressed]}>
+            <Ionicons name="wallet-outline" size={20} color={color.ink}/>
+            <Text style={[e.body,{flex:1}]}>{tr("收款方式與官方二維碼")}</Text>
+            <Ionicons name="chevron-forward" size={16} color={color.muted}/>
           </Pressable>
-        </View>
-        <Pressable accessibilityRole="button" accessibilityLabel={currency?`${tr('預設貨幣')}，${currency} ${currencyName(currency)}`:tr('預設貨幣')} onPress={()=>router.push('/shop/currency')} style={({pressed})=>[e.surface,e.inset,e.row,pressed&&e.pressed]}>
-          <Ionicons name="cash-outline" size={21} color={color.ink}/><View style={{flex:1,minWidth:0,gap:3}}><Text style={e.fieldLabel}>{tr('預設貨幣')}</Text><Text style={e.caption}>{currency?`${currency} ${currencyName(currency)}`:currency===undefined?tr('正在讀取預設貨幣…'):tr('未能讀取預設貨幣，請點選重試。')}</Text></View><Ionicons name="chevron-forward" size={16} color={color.muted}/>
-        </Pressable>
-        <View style={{ gap: 8 }}><SectionHeading title={tr("常用商品")} />
-          <Pressable accessibilityRole="button" accessibilityLabel={tr("管理常用商品名稱與預設單價")} onPress={() => router.push('/shop/products')} style={({ pressed }) => [e.surface, e.inset, e.row, pressed && e.pressed]}>
-            <Ionicons name="star-outline" size={21} color={color.ink} /><View style={{ flex: 1, gap: 3 }}><Text style={e.fieldLabel}>{tr`常用商品庫`}</Text><Text style={e.caption}>{tr`儲存名稱及單價，下次開單直接選用`}</Text></View><Ionicons name="chevron-forward" size={16} color={color.muted} />
+          <View style={e.divider}/>
+          <Pressable accessibilityRole="button" accessibilityLabel={currency?`${tr('預設貨幣')}，${currency} ${currencyName(currency)}`:tr('預設貨幣')}
+            onPress={()=>router.push('/shop/currency')} style={({pressed})=>[e.menuRow,pressed&&e.pressed]}>
+            <Ionicons name="cash-outline" size={20} color={color.ink}/>
+            <View style={[e.rowWrap,{flex:1,justifyContent:'space-between',rowGap:2}]}>
+              <Text style={e.body}>{tr('預設貨幣')}</Text>
+              <Text style={e.caption}>{currency?`${currency} ${currencyName(currency)}`:currency===undefined?tr('正在讀取預設貨幣…'):tr('未能讀取預設貨幣，請點選重試。')}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color={color.muted}/>
+          </Pressable>
+          <View style={e.divider}/>
+          <Pressable accessibilityRole="button" accessibilityLabel={tr("管理常用商品名稱與預設單價")} onPress={()=>router.push('/shop/products')}
+            style={({pressed})=>[e.menuRow,pressed&&e.pressed]}>
+            <Ionicons name="star-outline" size={20} color={color.ink}/>
+            <Text style={[e.body,{flex:1}]}>{tr("常用商品庫")}</Text>
+            <Ionicons name="chevron-forward" size={16} color={color.muted}/>
           </Pressable>
         </View>
         <ShopPlanCard />

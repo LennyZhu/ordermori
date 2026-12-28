@@ -87,6 +87,27 @@ export const CompactField = forwardRef<ComponentRef<typeof TextInput>, TextInput
   </View>;
 });
 
+// Saved values and validation errors must stay visible even in a resumed draft.
+export function OptionalOrderField({title,icon,value,error,disabled,children}:{
+  title:string;icon:IconName;value:string;error?:string;disabled:boolean;children:(focus:boolean)=>ReactNode;
+}) {
+  const [open,setOpen]=useState(!!value||!!error);
+  const [requested,setRequested]=useState(false);
+  const required=!!value||!!error;
+  const expanded=open||required;
+  return <View style={{gap:6}}>
+    {required?<SectionHeading title={title} icon={icon}/>:
+      <Pressable accessibilityRole="button" accessibilityState={{expanded,disabled}} disabled={disabled}
+        onPress={()=>{setRequested(!expanded);setOpen(!expanded);}}
+        style={({pressed})=>[e.row,{minHeight:44},pressed&&e.pressed]}>
+        <Ionicons name={icon} size={17} color={color.muted} accessible={false}/>
+        <Text style={[e.fieldLabel,{flex:1}]}>{title}</Text>
+        <Ionicons name={expanded?'chevron-up':'add'} size={19} color={color.ink} accessible={false}/>
+      </Pressable>}
+    {expanded && children(requested)}
+  </View>;
+}
+
 export function AmountRow({ label, value, total = false }: { label: string; value: string; total?: boolean }) {
   useLanguage();
   return <View style={e.amountRow}><Text style={[e.caption, total && e.totalLabel]}>{label}</Text>
@@ -116,6 +137,7 @@ export const e = StyleSheet.create({
   totalLabel: { fontSize: 15, color: color.ink, fontWeight: '600' },
   totalValue: { fontSize: 21, lineHeight: 29, fontWeight: '600' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  menuRow: { flexDirection:'row', alignItems:'center', gap:10, minHeight:48, paddingVertical:9 },
   rowWrap: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: color.line },

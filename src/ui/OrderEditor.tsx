@@ -31,7 +31,7 @@ import { changeEditorPayment, draftFromEditor, editorFromDraft, evaluateEditor, 
 import { PaymentLinkReviewController } from './paymentLinkReview';
 import { PaymentLinkReviewModal } from './PaymentLinkReviewModal';
 import { Button, ErrorNotice, Loading, color, s, shippingText } from './common';
-import { ActionButton, CompactField, SectionHeading, TextAction, e } from './editorial';
+import { ActionButton, CompactField, OptionalOrderField, SectionHeading, TextAction, e } from './editorial';
 import { visibleInputScrollOffset } from './focusScroll';
 import { OrderPaymentSection } from './OrderPaymentSection';
 import { ProductPickerModal } from './ProductPickerModal';
@@ -65,7 +65,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
   const current = useRef<OrderWriteInput | null>(null);
   const [currency,setCurrency]=useState<CurrencyCode>('HKD');
   const actualCurrency=useRef<CurrencyCode>('HKD');
-  const [usesDefault,setUsesDefault]=useState(false),[currencyOpen,setCurrencyOpen]=useState(false);
+  const [currencyOpen,setCurrencyOpen]=useState(false);
   const [pendingCurrency,setPendingCurrency]=useState<CurrencyCode|null>(null);
   const writtenSeq=useRef(0);
   const draftWrites=useRef<Promise<unknown>>(Promise.resolve());
@@ -158,7 +158,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
         if (!active) { releaseBlank(draft.requestId); return; }
         setBalance(null);setCreditText('');customer.current=draft.customer??null;selectedBatch.current=draft.batch??null;
         request.current = draft.requestId; sequence.current = draft.editSeq; writtenSeq.current=draft.editSeq;
-        actualCurrency.current=draft.currency;setCurrency(draft.currency);setUsesDefault(draft.usesDefault);
+        actualCurrency.current=draft.currency;setCurrency(draft.currency);
         storedPayment.current = null;
         current.current = editorFromDraft(draft.input); setForm(current.current); setDraftStatus('草稿已儲存在此 iPhone'); setError('');
       }
@@ -267,7 +267,7 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
         if(!alive.current) return;
         reviewAttempt.current++;review.invalidate('idle');
         sequence.current=changed.editSeq;writtenSeq.current=changed.editSeq;
-        setBalance(null);setCreditText('');actualCurrency.current=changed.currency;setCurrency(changed.currency);setUsesDefault(false);
+        setBalance(null);setCreditText('');actualCurrency.current=changed.currency;setCurrency(changed.currency);
         current.current=editorFromDraft(changed.input);setForm(current.current);
         setCurrencyOpen(false);setPendingCurrency(null);setFields({});setDraftError('');setDraftStatus('草稿已儲存在此 iPhone');
       } catch(cause) {
@@ -434,11 +434,12 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
       <Pressable accessibilityRole={isNew?'button':undefined} disabled={!isNew||busy||preparingReview} onPress={()=>{Keyboard.dismiss();setPendingCurrency(null);setCurrencyOpen(true);}}
         style={({pressed})=>[e.surface,e.inset,e.row,pressed&&e.pressed]}>
         <Ionicons name="cash-outline" size={21} color={color.ink} accessible={false}/>
-        <View style={{flex:1,minWidth:0,gap:3}}><Text style={e.fieldLabel}>{tr('訂單貨幣')}</Text>
+        <View style={[e.rowWrap,{flex:1,justifyContent:'space-between',rowGap:2}]}>
+          <Text style={e.fieldLabel}>{tr('訂單貨幣')}</Text>
           <Text style={e.body}>{currency} · {currencyName(currency)}</Text>
-          {usesDefault&&<Text style={e.caption}>{tr('建立草稿時的店舖預設貨幣')}</Text>}
-          {!isNew&&<Text style={e.caption}>{tr('正式訂單的貨幣固定。')}</Text>}
-        </View>{isNew&&<Ionicons name="chevron-forward" size={16} color={color.muted} accessible={false}/>}
+        </View>
+        {!isNew&&<Ionicons name="lock-closed-outline" size={16} color={color.muted} accessibilityLabel={tr('正式訂單的貨幣固定。')}/>}
+        {isNew&&<Ionicons name="chevron-forward" size={16} color={color.muted} accessible={false}/>}
       </Pressable>
       <View style={f.section} onLayout={(event) => { sectionPositions.current.buyer = event.nativeEvent.layout.y; }}>
         <SectionHeading title={tr("買家資料")} right={isNew && <TextAction title={customer.current?tr('更換客戶'):tr('選擇客戶')} icon="people-outline"
@@ -457,9 +458,15 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
           choose={row=>{if(!saving.current && !closed.current){selectedBatch.current=row;change({...form});}}}/>}
       </View>
       <View style={f.section} onLayout={(event) => { sectionPositions.current.items = event.nativeEvent.layout.y; }}>
-        <SectionHeading title={tr`商品明細 · ${form.items.length}`} right={<TextAction title={tr("加入商品")} icon="add" disabled={busy || form.items.length >= 20}
-          onPress={() => change({ ...form, items: [...form.items, { id: randomUUID(), name: '', price: '', quantity: '1' }] }, 'items')} />} />
-        <View style={[e.row,{justifyContent:'flex-start'}]}><TextAction title={tr("選擇常用商品")} icon="star-outline" disabled={busy || preparingReview || productSlots(form)<=0} onPress={()=>{if(preparing.current)return;Keyboard.dismiss();setPickerOpen(true);}}/></View>
+        <View style={[e.rowWrap,{rowGap:0}]}>
+          <Text accessibilityRole="header" style={[e.sectionTitle,{flexGrow:1}]}>{tr`商品明細 · ${form.items.length}`}</Text>
+          <View style={[e.rowWrap,{rowGap:0}]}>
+            <TextAction title={tr("常用商品")} icon="star-outline" disabled={busy || preparingReview || productSlots(form)<=0}
+              onPress={()=>{if(preparing.current)return;Keyboard.dismiss();setPickerOpen(true);}}/>
+            <TextAction title={tr("加入商品")} icon="add" disabled={busy || form.items.length >= 20}
+              onPress={() => change({ ...form, items: [...form.items, { id: randomUUID(), name: '', price: '', quantity: '1' }] }, 'items')} />
+          </View>
+        </View>
         {orderId && tracking.current?.items.some(old=>!form.items.some(item=>item.id===old.id && item.name.trim()===old.name_snapshot && (item.variant?.trim()??'')===(old.variant_snapshot??''))) &&
           <Text style={e.caption}>{tr('儲存後，改名、更改規格或刪除的商品會移除原有單位成本。')}</Text>}
         {!!fields.items && <Text accessibilityRole="alert" style={e.error}>{trMessage(fields.items)}</Text>}
@@ -531,17 +538,18 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
           style={({ pressed }) => [f.shippingOption, form.shipping === shipping && f.shippingSelected, pressed && e.pressed]}>
           <Ionicons name={form.shipping === shipping ? 'checkmark-circle' : shipping === 'pickup' ? 'person-outline' : shipping === 'custom' ? 'create-outline' : 'cube-outline'} size={20} color={color.ink} />
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}><Text style={f.shippingName}>{tr(shippingText[shipping])}</Text>
-            <Text style={f.currency}>{shipping === 'sf_collect' ? tr("買家另付運費") : shipping === 'custom' ? tr("設定商家運費") : tr`商家運費 ${orderMoney(0,currency)}`}</Text></View>
+            {(shipping==='sf_collect'||shipping==='custom') && <Text style={f.currency}>{shipping==='sf_collect'?tr("買家另付運費"):tr("設定商家運費")}</Text>}</View>
         </Pressable>)}</View>
         {form.shipping === 'sf_collect' && <Text style={e.caption}>{tr`運費由買家另付順豐；商品貨款仍需先付。`}</Text>}
         {form.shipping === 'custom' && <CompactField ref={(ref) => { inputs.current.shippingFee = ref; }} label={tr`商家收取運費（${currency}）`}
           keyboardType={amountKeyboard} value={form.shippingFee} editable={!busy} error={fields.shippingFee} style={{ textAlign: 'right', fontVariant: ['tabular-nums'] }}
           onFocus={() => revealInput('shippingFee')} onBlur={() => releaseInput('shippingFee')} onChangeText={value=>{if(actualCurrency.current===currency && current.current)change({...current.current,shippingFee:value},'shippingFee');}} />}
-        <View style={{ marginTop: 8, gap: 8 }}><SectionHeading title={tr("整單固定折扣（選填）")} icon="pricetag-outline" />
-          <CompactField ref={(ref) => { inputs.current.discount = ref; }} accessibilityLabel={tr`整單固定折扣（${currency}，選填）`}
+        <OptionalOrderField title={tr("整單固定折扣（選填）")} icon="pricetag-outline"
+          value={form.discount} error={fields.discount} disabled={busy||preparingReview}>
+          {focus=><CompactField autoFocus={focus} ref={(ref) => { inputs.current.discount = ref; }} accessibilityLabel={tr`整單固定折扣（${currency}，選填）`}
             leading={<Text style={e.caption}>{symbol}</Text>} keyboardType={amountKeyboard} placeholder={minorUnitDigits===0?"0":"0.00"} value={form.discount} editable={!busy} error={fields.discount}
-            style={{ textAlign: 'right', fontVariant: ['tabular-nums'] }} onFocus={() => revealInput('discount')} onBlur={() => releaseInput('discount')} onChangeText={value=>{if(actualCurrency.current===currency && current.current)change({...current.current,discount:value},'discount');}} />
-        </View>
+            style={{ textAlign: 'right', fontVariant: ['tabular-nums'] }} onFocus={() => revealInput('discount')} onBlur={() => releaseInput('discount')} onChangeText={value=>{if(actualCurrency.current===currency && current.current)change({...current.current,discount:value},'discount');}} />}
+        </OptionalOrderField>
       </View>
       <View style={f.section} onLayout={event => { sectionPositions.current.payment = event.nativeEvent.layout.y; }}>
         {linked && <View style={[e.surface,e.inset,{gap:6}]}>
@@ -585,9 +593,11 @@ export function OrderEditor({ orderId, draftId }: { orderId?: string; draftId?:s
         </>}
       </View>
       <View style={f.section} onLayout={(event) => { sectionPositions.current.note = event.nativeEvent.layout.y; }}>
-        <SectionHeading title={tr("訂單備註（選填）")} icon="document-text-outline" />
-        <CompactField ref={(ref) => { inputs.current.note = ref; }} accessibilityLabel={tr("訂單備註（選填）")} value={form.note} editable={!busy} multiline
-          error={fields.note} placeholder={tr("例如：顏色、尺寸或交付安排")} onFocus={() => revealInput('note')} onBlur={() => releaseInput('note')} onChangeText={(value) => change({ ...form, note: value }, 'note')} />
+        <OptionalOrderField title={tr("訂單備註（選填）")} icon="document-text-outline"
+          value={form.note} error={fields.note} disabled={busy||preparingReview}>
+          {focus=><CompactField autoFocus={focus} ref={(ref) => { inputs.current.note = ref; }} accessibilityLabel={tr("訂單備註（選填）")} value={form.note} editable={!busy} multiline
+          error={fields.note} placeholder={tr("例如：顏色、尺寸或交付安排")} onFocus={() => revealInput('note')} onBlur={() => releaseInput('note')} onChangeText={(value) => change({ ...form, note: value }, 'note')} />}
+        </OptionalOrderField>
         {!!form.note && <Text style={[e.caption, { textAlign: 'right' }]}>{countChars(form.note)} / 500</Text>}
       </View>
       <View style={{ gap: 4 }}><Text style={e.caption}>{full?tr("儲存成功才計入 Free 額度。"):tr`${isNew ? tr("儲存成功才計入 Free 額度。") : tr("儲存修改不會建立新單或再扣額度。")}本頁不代表已收款。`}</Text>
